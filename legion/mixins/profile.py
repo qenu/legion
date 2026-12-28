@@ -9,12 +9,19 @@ from discord import app_commands
 from loguru import logger as log
 
 from maki.cogs.legion import render, strings
-from maki.cogs.legion.calculator import mastery_level_cost
+from maki.cogs.legion.calculator import (
+    buff_would_downgrade,
+    mastery_level_cost,
+    put_stat_buff,
+)
 from maki.cogs.legion.constants import (
+    REINFORCE_MAX,
+    REINFORCE_STEPS,
     ContentStatus,
     MASTERY_HARD_CAP,
     MASTERY_KIND_WEAPONS,
     MaterialKind,
+    RESIST_KEYS,
     REVIVE_MINUTES,
     StatBonusType,
     USE_ITEM_MASTERY_GAP_PCT,
@@ -45,6 +52,7 @@ from maki.cogs.legion.views import (
     LegionMasteryView,
     ProfileView,
     UseItemView,
+    ReinforceView,
     WeaponDetailView,
 )
 
@@ -259,8 +267,75 @@ class ProfileMixin(LegionCogBase):
                 mastery.level if mastery else 0,
                 self.bot.color,
             ),
-            view=WeaponDetailView(self, interaction.user.id, player, pw.id),
+            view=WeaponDetailView(
+                self,
+                interaction.user.id,
+                player,
+                pw.id,
+                can_reinforce=pw.weapon.main_weapon,
+            ),
         )
+
+    async def show_reinforce(
+        self,
+        interaction: discord.Interaction,
+        player: Player,
+        pw_id: int,
+        note: str | None = None,
+    ) -> None:
+        """The reinforcement screen for one main-hand weapon."""
+        await self._defer(interaction)
+        pw = await PlayerWeapon.get_or_none(id=pw_id, player=player).prefetch_related(
+            "weapon__category"
+        )
+        shard = await self.inventory.shard()
+        if pw is None or shard is None or not pw.weapon.main_weapon:
+            await self._notify(interaction, strings.REINFORCE_UNAVAILABLE)
+            return
+        have = await self.inventory.quantity(player, shard)
+        affordable = (
+            have // REINFORCE_STEPS[pw.reinforce][1]
+            if pw.reinforce < REINFORCE_MAX
+            else 0
+        )
+        await self._edit_tracked(
+            interaction,
+            content=note,
+            embed=render.reinforce_embed(pw, shard, have, self.bot.color),
+            view=ReinforceView(
+                self, interaction.user.id, player, pw.id, pw.reinforce, affordable
+            ),
+        )
+
+    async def do_reinforce(
+        self,
+        interaction: discord.Interaction,
+        player: Player,
+        pw_id: int,
+        level: int,
+        tries: int,
+    ) -> None:
+        await self._defer(interaction)
+        if not await self.ensure_not_afk(interaction, player):
+            return
+        if not await self.ensure_alive(interaction, player):
+            return
+        result = await self.inventory.reinforce(player, pw_id, level, tries)
+        note = None  # stale press: just redraw the current state
+        if result is not None:
+            used, spent, success = result
+            name = (await self.inventory.shard()).name
+            if used == 0:
+                note = strings.REINFORCE_SHORT.format(name=name)
+            elif success:
+                invalidate_player_state(player)  # stats changed
+                pw = await PlayerWeapon.get(id=pw_id).prefetch_related("weapon")
+                note = strings.REINFORCE_SUCCESS.format(
+                    weapon=render.weapon_display(pw), used=used, name=name, spent=spent
+                )
+            else:
+                note = strings.REINFORCE_FAIL.format(used=used, name=name, spent=spent)
+        await self.show_reinforce(interaction, player, pw_id, note=note)
 
     async def press_detail_equip(
         self, interaction: discord.Interaction, player: Player, pw_id: int
@@ -327,7 +402,12 @@ class ProfileMixin(LegionCogBase):
             return
         confirm = DismantleConfirmView(self, interaction.user.id, player, pw_id)
         await interaction.response.send_message(
-            strings.INVENTORY_DISMANTLE_CONFIRM.format(weapon=pw.weapon.name),
+            strings.INVENTORY_DISMANTLE_CONFIRM.format(weapon=render.weapon_display(pw))
+            + (
+                "\n" + strings.REINFORCE_LOST_WARNING.format(level=pw.reinforce)
+                if pw.reinforce
+                else ""
+            ),
             view=confirm,
             ephemeral=True,
         )
@@ -357,8 +437,16 @@ class ProfileMixin(LegionCogBase):
             )
             return
         name = pw.weapon.name
+        # Take it FIRST: a double press must not salvage the same weapon twice.
+        if not await self.inventory.take_weapon(player, pw.id):
+            await self._edit_tracked(
+                interaction,
+                content=strings.INVENTORY_CANNOT_DISMANTLE,
+                embed=None,
+                view=None,
+            )
+            return
         returned = await self.inventory.dismantle_salvage(player, pw.weapon)
-        await pw.delete()
         invalidate_player_state(player)  # loadout changed
         note = strings.INVENTORY_DISMANTLED.format(weapon=name)
         if returned:
@@ -380,10 +468,13 @@ class ProfileMixin(LegionCogBase):
         ``player`` PAYS the stack; the effect lands on ``target`` when given
         (the use-item context menu), otherwise on the user themselves.
 
-        FOOD: alive-only, grants the regen-over-time buff (rate = value
-        HP/min, duration in minutes; re-eating overwrites the buff).
-        POTION (and legacy consumable): instant heal -- and the REVIVE path:
-        usable at 0 HP, restoring up to its value.
+        FOOD: alive-only timed buff -- regen, or a combat stat (duration in
+        minutes). POTION with a *_res stat: alive-only timed resistance.
+        One buff per slot (regen / combat food / resistance); a new one
+        replaces the old, but nobody can replace SOMEONE ELSE'S buff with a
+        weaker or different one.
+        Other POTION (and legacy consumable): instant heal -- and the REVIVE
+        path: usable at 0 HP, restoring up to its value.
         """
         recipient = target if target is not None else player
         on_other = recipient.id != player.id
@@ -404,17 +495,40 @@ class ProfileMixin(LegionCogBase):
         duration = material.duration or 0
         now = datetime.now().astimezone()
 
-        if material.kind == MaterialKind.FOOD:
+        is_resist = material.kind == MaterialKind.POTION and stype in RESIST_KEYS
+        if material.kind == MaterialKind.FOOD or is_resist:
+            is_regen = stype in (StatBonusType.REGEN, StatBonusType.HP)
             if recipient.health_points <= 0:
+                if is_resist:
+                    if on_other:
+                        return None, strings.USE_ITEM_TARGET_DEAD_BUFF.format(
+                            target=recipient.username
+                        )
+                    return None, strings.BUFF_POTION_DEAD
                 if on_other:
                     return None, strings.USE_ITEM_TARGET_DEAD_FOOD.format(
                         target=recipient.username
                     )
                 return None, strings.DEAD_BLOCKED
+            if on_other:
+                if is_regen:
+                    keeps = (
+                        recipient.regen_buff_until is not None
+                        and recipient.regen_buff_until > now
+                        and recipient.regen_buff_rate > value
+                    )
+                else:
+                    keeps = buff_would_downgrade(
+                        recipient.stat_buffs, stype.value, value, now.timestamp()
+                    )
+                if keeps:
+                    return None, strings.USE_ITEM_BUFF_KEPT.format(
+                        target=recipient.username
+                    )
             if not await self.inventory.consume(player, {material.id: 1}):
                 return None, strings.INVENTORY_QTY_NOT_ENOUGH
 
-            if stype in (StatBonusType.REGEN, StatBonusType.HP):
+            if is_regen:
                 # HP-per-minute regen buff. Flush the elapsed regen window first
                 # (with the passive bonus) so the new rate isn't back-paid.
                 await self.players.apply_regen(
@@ -438,32 +552,49 @@ class ProfileMixin(LegionCogBase):
                     duration=duration,
                 )
 
-            # Timed combat-stat buff (atk/def/speed/taunt): re-eating refreshes
-            # the same stat; different stats stack.
-            buffs = dict(recipient.stat_buffs or {})
-            buffs[str(stype)] = {
-                "value": value,
-                "until": int((now + timedelta(minutes=duration)).timestamp()),
-            }
-            recipient.stat_buffs = buffs
+            # Timed combat-food / resistance buff: one per slot.
+            recipient.stat_buffs, replaced = put_stat_buff(
+                recipient.stat_buffs,
+                stype.value,
+                value,
+                int((now + timedelta(minutes=duration)).timestamp()),
+                now.timestamp(),
+            )
             await recipient.save(update_fields=["stat_buffs"])
-            category = strings.STAT_NAMES.get(str(stype), str(stype))
+            category = strings.STAT_NAMES.get(stype.value, stype.value)
             if on_other:
-                return material, strings.FOOD_BUFF_EFFECT_APPLIED_OTHER.format(
+                template = (
+                    strings.POTION_BUFF_APPLIED_OTHER
+                    if is_resist
+                    else strings.FOOD_BUFF_EFFECT_APPLIED_OTHER
+                )
+                return material, template.format(
                     target=recipient.username,
                     material=material.name,
                     value=value,
                     category=category,
                     duration=duration,
                 )
-            return material, strings.FOOD_BUFF_EFFECT_APPLIED.format(
+            template = (
+                strings.POTION_BUFF_APPLIED
+                if is_resist
+                else strings.FOOD_BUFF_EFFECT_APPLIED
+            )
+            note = template.format(
                 material=material.name,
                 value=value,
                 category=category,
                 duration=duration,
             )
+            if replaced:
+                note += strings.BUFF_REPLACED.format(
+                    categories="、".join(
+                        strings.STAT_NAMES.get(k, k) for k in replaced
+                    )
+                )
+            return material, note
 
-        # potion / consumable: instant, revive-capable
+        # healing potion / consumable: instant, revive-capable
         if not await self.inventory.consume(player, {material.id: 1}):
             return None, strings.INVENTORY_QTY_NOT_ENOUGH
         was_dead = recipient.health_points <= 0

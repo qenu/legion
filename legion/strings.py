@@ -136,6 +136,9 @@ CAPTCHA_LOCKED = "⏳ 驗證失敗鎖定中，<t:{until}:R> 後再試。"
 CAPTCHA_BLACKLISTED = "🚫 你已因多次驗證失敗被暫時封鎖，無法發起遠征。"
 
 HUNTING_GROUND_GONE = "找不到指定的狩獵地區。"
+HUNTING_CHANNEL_GONE = (
+    "無法在兵團頻道發送訊息，請管理員重新設定頻道或檢查機器人權限。"
+)
 HUNTING_MOB_GONE = "找不到指定的怪物。"
 HUNTING_EXPEDITION_OVER = "遠征已結束。"
 
@@ -151,6 +154,8 @@ GATHER_RESULT_EMPTY = "沒有任何收穫"
 GATHER_NOTHING = "你沒有在任何地方採集。"
 GATHER_DESCRIPTION = "前往指定地點採集材料，獲得精通點數與材料。"
 GATHER_YIELDS = "可採集材料"
+GATHER_YIELD_LOCKED = "🔒{material} (精通 Lv.{req})"
+GATHER_MAY_BE_EMPTY = "這裡常常會空手而歸。"
 GATHER_SKILL_TYPES = {
     "mine": "採礦",
     "garden": "種植",
@@ -218,6 +223,22 @@ INVENTORY_CHOOSE = "選擇道具"
 INVENTORY_USE = "使用/裝備"
 EQUIP_TITLE = "裝備"
 INVENTORY_DISMANTLE = "拆解"
+REINFORCE_TITLE = "強化"
+REINFORCE_LEVEL = "強化 +{level}"
+REINFORCE_NEXT = "+{level} → +{next}"
+REINFORCE_RATE = "成功率: **{rate}%**"
+REINFORCE_COST = "每次消耗: {name}×{cost:,}（持有 {have:,}）"
+REINFORCE_NOW = "目前加成"
+REINFORCE_AFTER = "成功後加成"
+REINFORCE_HINT = "失敗只會消耗材料，武器與強化等級不受影響。"
+REINFORCE_BATCH_HINT = "×{count} 最多連續嘗試 {count} 次，成功或材料不足時停止。"
+REINFORCE_MAXED = "已達強化上限。"
+REINFORCE_BUTTON = "強化 ×{count}"
+REINFORCE_SUCCESS = "✨ 強化成功！**{weapon}**（嘗試 {used} 次，消耗 {name}×{spent:,}）"
+REINFORCE_FAIL = "強化失敗。（嘗試 {used} 次，消耗 {name}×{spent:,}）"
+REINFORCE_SHORT = "{name}不足。"
+REINFORCE_UNAVAILABLE = "目前無法強化這把武器。"
+REINFORCE_LOST_WARNING = "⚠️ 強化等級 +{level} 也會一併消失。"
 INVENTORY_WEAPON_NAME = "{quality} {weapon}"
 INVENTORY_CONSUMABLE_NAME = "{material}×{qty:,}"
 INVENTORY_CONSUMABLE_DESC = "消耗品"
@@ -234,12 +255,13 @@ INVENTORY_USED = "使用了 **{material}**，恢復 {healed:,} 點生命值 ({hp
 INVENTORY_DISMANTLED = "拆解了 **{weapon}**。"
 INVENTORY_DISMANTLE_RETURNED = "回收了 {mats}。"
 INVENTORY_DISMANTLE_CONFIRM = (
-    "確定要拆解 **{weapon}** 嗎？此操作無法復原，回收材料並非必定。"
+    "確定要拆解 **{weapon}** 嗎？此操作無法復原，有機率回收材料。"
 )
 INVENTORY_DISMANTLE_CANCELLED = "已取消拆解。"
+INVENTORY_FULL_HEAL_EFFECT = "完全恢復生命值"
 INVENTORY_REGEN_EFFECT = "每分鐘恢復 {value:,} 點生命值，持續 {duration} 分鐘"
 POTION_REVIVE_TAG = "可於陣亡時使用"
-FOOD_BUFF_TITLE = "食物效果"
+FOOD_BUFF_TITLE = "增益效果"
 FOOD_BUFF_ACTIVE = "每分鐘額外恢復 {value:,} 點生命值，<t:{until}:R> 結束。"
 FOOD_STAT_BUFF_ACTIVE = "{category} +{value:,}，<t:{until}:R> 結束。"
 FOOD_BUFF_APPLIED = (
@@ -249,6 +271,11 @@ FOOD_BUFF_EFFECT = "增加 {value:,} {category} ，持續 {duration} 分鐘"
 FOOD_BUFF_EFFECT_APPLIED = (
     "食用了 **{material}**，增加 {value:,} {category} ，持續 {duration} 分鐘。"
 )
+POTION_BUFF_APPLIED = (
+    "使用了 **{material}**，增加 {value:,} {category} ，持續 {duration} 分鐘。"
+)
+BUFF_REPLACED = "（取代了原本的{categories}效果）"
+BUFF_POTION_DEAD = "這種藥水無法復活，請使用能恢復生命值的藥水。"
 # Display names for the {category} slot in the stat-buff strings above.
 STAT_NAMES = {
     "atk": "攻擊力",
@@ -278,6 +305,10 @@ USE_ITEM_PICK = "選擇要對 **{target}** 使用的道具："
 USE_ITEM_TARGET_NOT_PLAYER = "對方還不是冒險者。"
 USE_ITEM_NONE = "你沒有可以使用的消耗品。"
 USE_ITEM_TARGET_DEAD_FOOD = "**{target}** 已陣亡，無法進食。先用藥水救活他吧。"
+USE_ITEM_TARGET_DEAD_BUFF = (
+    "**{target}** 已陣亡，這種藥水無法復活。請使用能恢復生命值的藥水。"
+)
+USE_ITEM_BUFF_KEPT = "**{target}** 身上已有其他或更強的效果，無法覆蓋。"
 USE_ITEM_MASTERY_GAP = "**{target}** 的歷練與你相差過大，無法對其使用道具。"
 USE_ITEM_ANNOUNCE = "**{player}** 對 **{target}** 使用了 **{material}**，{result}"
 USE_ITEM_SHORT_NOTE = "對 **{target}** 使用了 **{material}**。"
@@ -289,6 +320,7 @@ REVIVED_OTHER = (
 )
 FOOD_BUFF_APPLIED_OTHER = "餵 **{target}** 吃下了 **{material}**，每分鐘恢復 {value:,} 點生命值，持續 {duration} 分鐘。"
 FOOD_BUFF_EFFECT_APPLIED_OTHER = "餵 **{target}** 吃下了 **{material}**，增加 {value:,} {category} ，持續 {duration} 分鐘。"
+POTION_BUFF_APPLIED_OTHER = "對 **{target}** 使用了 **{material}**，增加 {value:,} {category} ，持續 {duration} 分鐘。"
 HP_TOO_LOW = "生命值低於 {pct}%，無法參加遠征。"
 MATERIAL_KIND_NAMES = {
     "material": "材料",
@@ -317,6 +349,7 @@ CRAFT_PICK = "製作什麼？"
 CRAFT_MADE = "製作了 **{material}**×{qty:,} ！"
 # Craft mastery perk landed: the roll doubled the output.
 CRAFT_MADE_DOUBLE = "製作了 **{material}**×{qty:,} ！✨ 手感絕佳，產量翻倍了！"
+CRAFT_MADE_BATCH_DOUBLE = "製作了 **{material}**×{qty:,} ！✨ 其中 {doubles:,} 次產量翻倍！"
 CRAFT_MAT_DETAIL = "{name}×{count:,}"
 CRAFT_NOTHING = "這個配方什麼都做不出來…"
 CRAFT_NEED_MASTERY = "需要 {skill} 熟練度 Lv{req} 以上"
@@ -414,6 +447,16 @@ SKILL_LOCKED_TAG = "<:lock:1526099265636667543> 需要{category}精通 Lv{req} �
 # --- craft detail / confirm flow ---
 CRAFT_ACTION = "製作"
 CRAFT_CONFIRM = "確定要製作 **{item}** 嗎？"
+CRAFT_CONFIRM_BASE = "確定要製作 **{item}** 嗎？這會消耗你的 **{base}**（潛能 {pct}%），無法復原。"
+CRAFT_BASE_LINE = "{mark} {name} {have:,}/1（未裝備的武器）"
+CRAFT_BASE_TEXT = "**{name}**"
+CRAFT_BASE_PICK = "選擇要消耗的武器..."
+CRAFT_BASE_MISSING = "找不到要消耗的武器，它可能已被裝備或拆解。"
+CRAFT_BASE_CARRY = (
+    "素材武器潛能超過 100% 的部分，四分之一會加到新武器上（最多 +{max}%）。"
+)
+CRAFT_CONFIRM_BATCH = "確定要製作 **{item}** 嗎？（製作 {count:,} 次，消耗 {count:,} 份材料）"
+CRAFT_BATCH_LABEL = "×{count}"
 CRAFT_CRAFTING = "正在製作 **{item}**"
 CRAFT_CANCELLED = "已取消。"
 CRAFT_MATS_TITLE = "所需材料"
@@ -422,7 +465,15 @@ CRAFT_POTENTIAL_RANGE = "潛能範圍 {low}% ~ {high}%"
 CRAFT_RESULT_QTY = "產出 {qty:,} 個"
 # Easter egg: the crafting animation's dot count quietly telegraphs the
 # rolled quality before the reveal. Shh.
-QUALITY_DOTS = {"crude": 2, "standard": 3, "fine": 4, "masterwork": 5}
+QUALITY_DOTS = {
+    "crude": 2,
+    "standard": 3,
+    "fine": 4,
+    "masterwork": 5,
+    "unique": 6,
+    "legendary": 7,
+    "mythic": 8,
+}
 WEAPON_QUALITY_TITLE = "品質"
 WEAPON_QUALITY_DISPLAY = {
     "crude": "殘破",

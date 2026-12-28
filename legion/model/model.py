@@ -444,6 +444,10 @@ class PlayerWeapon(Model):
     mutations = fields.JSONField(default=dict)
     quality = fields.CharEnumField(WeaponQuality, default=WeaponQuality.STANDARD)
 
+    # Reinforcement level (+0..+10): raw stats on top of the skills, separate
+    # from mutations/quality. Lost when the weapon is dismantled or consumed.
+    reinforce = fields.IntField(default=0, db_default=0)
+
     # null = in bag; unique per (player, slot) -- NULLs are distinct, so any
     # number of unequipped weapons coexist.
     equipped_slot = fields.CharEnumField(WeaponSlot, null=True)
@@ -459,8 +463,8 @@ class PlayerWeapon(Model):
 class Material(Model):
     """A material in the game: crafting input, consumable, or chest.
 
-    Potions: stat_bonus_value = instant heal (revives the dead). Food:
-    stat_bonus_value = regen HP/min, duration = buff length in MINUTES.
+    HP potions: stat_bonus_value = instant heal (revives the dead). Food and
+    *_res potions: a timed buff, duration = its length in MINUTES.
     """
 
     # Stable content identity: patching & references key off this; `name`
@@ -476,7 +480,7 @@ class Material(Model):
     # Pinned wide (see ActiveSkill.effect_type / migration 0007).
     stat_bonus_type = fields.CharEnumField(StatBonusType, null=True, max_length=16)
     stat_bonus_value = fields.IntField(null=True)
-    duration = fields.IntField(null=True)  # seconds; null = instant
+    duration = fields.IntField(null=True)  # minutes; null = instant
 
     class Meta:  # type: ignore
         table = "materials"
@@ -536,6 +540,10 @@ class Recipe(Model):
     result_weapon = fields.ForeignKeyField(
         "legion.Weapon", null=True, on_delete=fields.SET_NULL, related_name="recipes"
     )
+    # Forge upgrades: one unequipped copy of this weapon is consumed.
+    base_weapon = fields.ForeignKeyField(
+        "legion.Weapon", null=True, on_delete=fields.SET_NULL, related_name="upgrades"
+    )
     result_material = fields.ForeignKeyField(
         "legion.Material", null=True, on_delete=fields.SET_NULL, related_name="recipes"
     )
@@ -591,6 +599,8 @@ class GatherSite(Model):
 
     skill = fields.CharEnumField(LifeSkillType)  # MINE or GARDEN
     min_legion_level = fields.IntField(default=1)
+    # Weight of a "found nothing" roll next to the yields (0 = never).
+    empty_weight = fields.IntField(default=0, db_default=0)
 
     class Meta:  # type: ignore
         table = "gather_sites"
@@ -609,6 +619,8 @@ class SiteYield(Model):
     weight = fields.IntField(default=1)
     min_qty = fields.IntField(default=1)
     max_qty = fields.IntField(default=1)
+    # Gather mastery needed before this entry joins the player's roll table.
+    mastery_level_required = fields.IntField(default=0, db_default=0)
 
     class Meta:  # type: ignore
         table = "site_yields"

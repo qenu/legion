@@ -11,16 +11,25 @@ from maki.cogs.legion.calculator import (
     CombatantStats,
     apply_mastery_drain,
     apply_mastery_gain,
+    buff_would_downgrade,
+    carry_bonus,
+    reinforce_stats,
+    reinforce_tries,
+    roll_win_shards,
     craft_double_chance,
+    craft_mastery_pts,
     drainable_exp,
     eval_formula,
     gather_payout_chunks,
     get_mob_stats,
     mastery_erosion_pts,
     mastery_level_cost,
+    put_stat_buff,
     quality_from_mutations,
+    roll_drops,
     roll_mutations,
     tier_multiplier,
+    zero_sum_pts,
 )
 from maki.cogs.legion.constants import (
     CRAFT_DOUBLE_CHANCE_PER_LEVEL,
@@ -179,6 +188,9 @@ def test_quality_tiers():
     assert quality_from_mutations({"1": 104}) == WeaponQuality.FINE
     assert quality_from_mutations({"1": 100}) == WeaponQuality.STANDARD
     assert quality_from_mutations({"1": 75}) == WeaponQuality.CRUDE
+    assert quality_from_mutations({"1": 150}) == WeaponQuality.UNIQUE
+    assert quality_from_mutations({"1": 180}) == WeaponQuality.LEGENDARY
+    assert quality_from_mutations({"1": 210}) == WeaponQuality.MYTHIC
 
 
 def test_roll_mutations_range_and_keys():
@@ -199,9 +211,91 @@ def test_tier_multiplier_clamps():
 
 
 def test_gather_payout_capped_by_bag():
-    # level 0 bag = 4h: 12 chunks of 20min, 4 mastery pts -- even for a week AFK
+    # level 0 bag = 4h: 12 chunks of 20min, 1 mastery pt each -- even for a week AFK
     chunks, pts = gather_payout_chunks(7 * 24 * 60, gather_level=0)
-    assert (chunks, pts) == (12, 4)
+    assert (chunks, pts) == (12, 12)
     # short session: partial chunks floor away
     chunks, pts = gather_payout_chunks(59, gather_level=0)
-    assert (chunks, pts) == (2, 0)
+    assert (chunks, pts) == (2, 2)
+
+
+class _Yield:
+    def __init__(self, material_id, weight=1):
+        self.material_id, self.weight = material_id, weight
+        self.min_qty = self.max_qty = 1
+
+
+def test_empty_weight_makes_rolls_miss():
+    rng = random.Random(1)
+    assert roll_drops([_Yield(1)], 1000, rng) == {1: 1000}
+    hits = roll_drops([_Yield(1)], 1000, rng, empty_weight=1)[1]
+    assert 400 < hits < 600
+
+
+# --- batch grants & timed buffs ---------------------------------------------
+
+
+def test_zero_sum_charges_only_past_the_soft_cap():
+    top = mastery_level_cost(MASTERY_SOFT_CAP)
+    assert zero_sum_pts(MASTERY_SOFT_CAP - 1, 0, top) == 0
+    assert zero_sum_pts(MASTERY_SOFT_CAP - 1, top - 10, 25) == 15
+    assert zero_sum_pts(MASTERY_SOFT_CAP, 0, 25) == 25
+
+
+def test_harder_recipes_teach_more():
+    assert [craft_mastery_pts(r) for r in (0, 1, 6)] == [2, 4, 14]
+
+
+def test_one_buff_per_slot():
+    old = {"atk": {"value": 4, "until": 200}, "poison_res": {"value": 4, "until": 200}}
+    new, replaced = put_stat_buff(old, "speed", 3, 300, now=100)
+    assert set(new) == {"speed", "poison_res"} and replaced == ["atk"]
+    new, replaced = put_stat_buff(new, "fire_res", 10, 300, now=100)
+    assert set(new) == {"speed", "fire_res"} and replaced == ["poison_res"]
+    # expired buffs vanish without being reported as replaced
+    assert put_stat_buff(old, "def", 5, 900, now=500) == (
+        {"def": {"value": 5, "until": 900}},
+        [],
+    )
+
+
+def test_feeding_others_never_downgrades():
+    buffs = {"atk": {"value": 8, "until": 200}}
+    assert buff_would_downgrade(buffs, "speed", 6, now=100)
+    assert buff_would_downgrade(buffs, "atk", 4, now=100)
+    assert not buff_would_downgrade(buffs, "atk", 8, now=100)
+    assert not buff_would_downgrade(buffs, "fire_res", 10, now=100)
+    assert not buff_would_downgrade(buffs, "speed", 1, now=300)
+    assert not buff_would_downgrade(None, "speed", 1, now=100)
+
+
+def test_carry_bonus_rewards_but_never_punishes():
+    assert carry_bonus({}) == 0  # flat starters
+    assert carry_bonus({"1": 70}) == 0
+    assert carry_bonus({"1": 130, "2": 110}) == 5
+    assert carry_bonus({"1": 150}) == 10
+    assert carry_bonus({"1": 400}) == 10
+    rolls = roll_mutations(range(200), 0, random.Random(1), bonus=10).values()
+    assert min(rolls) >= MUTATION_MIN + 10 and max(rolls) <= MUTATION_MAX + 10
+
+
+def test_reinforce_stats_repeat_every_five_levels():
+    assert reinforce_stats("sword", 10) == {"atk": 10}
+    assert reinforce_stats("bow", 10) == {"speed": 6, "atk": 4}
+    assert reinforce_stats("staff", 10) == {"hp": 40, "atk": 6}
+    assert reinforce_stats("shield", 10) == {"def": 10, "hp": 40}
+    assert reinforce_stats("sword", 0) == {} == reinforce_stats("unknown", 3)
+
+
+def test_reinforce_tries_stop_at_success_and_match_the_rate():
+    rng = random.Random(4)
+    assert reinforce_tries(100, 10, rng) == (1, True)
+    assert reinforce_tries(1, 0, rng) == (0, False)
+    wins = sum(reinforce_tries(25, 1, rng)[1] for _ in range(20000))
+    assert 0.235 < wins / 20000 < 0.265
+
+
+def test_win_shards_clamp_to_known_dangers():
+    rng = random.Random(1)
+    assert roll_win_shards(1, rng) == 10
+    assert all(20 <= roll_win_shards(9, rng) <= 40 for _ in range(200))

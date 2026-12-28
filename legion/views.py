@@ -11,11 +11,14 @@ from typing import TYPE_CHECKING
 import discord
 
 from maki.cogs.legion import render, strings
+from maki.cogs.legion.calculator import mutation_average
 from maki.cogs.legion.constants import (
     CAPTCHA_TIMEOUT_SECONDS,
+    CRAFT_BATCH_STEP,
     LOBBY_SECONDS,
     MASTERY_KIND_LIFE,
     MASTERY_KIND_WEAPONS,
+    REINFORCE_BATCH,
 )
 from maki.cogs.legion.model.model import (
     GatherSite,
@@ -183,25 +186,12 @@ class UseItemView(_AuthorOnly):
         options = []
         for s in stacks[:25]:
             m = s.material
-            stype = m.stat_bonus_type.value if m.stat_bonus_type else "hp"
-            if m.kind.value == "food":
-                if stype in ("regen", "hp"):
-                    desc = INVENTORY_REGEN_EFFECT.format(
-                        value=m.stat_bonus_value or 0, duration=m.duration or 0
-                    )
-                else:  # timed combat-stat buff
-                    desc = FOOD_BUFF_EFFECT.format(
-                        value=m.stat_bonus_value or 0,
-                        category=STAT_NAMES.get(stype, stype),
-                        duration=m.duration or 0,
-                    )
-            else:
-                desc = f"{INVENTORY_HEAL_EFFECT.format(value=m.stat_bonus_value or 0)} · {POTION_REVIVE_TAG}"
+            desc = " · ".join(render.material_effect_lines(m))
             options.append(
                 discord.SelectOption(
                     label=f"{m.name} {TIMES_EMOJI}{s.quantity}",
                     value=str(m.id),
-                    description=desc[:100],
+                    description=desc[:100] or None,
                 )
             )
         select = discord.ui.Select(
@@ -803,10 +793,7 @@ class InventoryCategoryView(_AuthorOnly):
         if kind == KIND_WEAPONS:
             options = [
                 discord.SelectOption(
-                    label=INVENTORY_WEAPON_NAME.format(
-                        quality=WEAPON_QUALITY_NAMES[w.quality.value],
-                        weapon=w.weapon.name,
-                    ).strip(),
+                    label=render.weapon_display(w),
                     value=f"w:{w.id}",
                     description=(
                         (INVENTORY_MAIN if w.weapon.main_weapon else INVENTORY_SUB)
@@ -884,17 +871,32 @@ class WeaponDetailView(_AuthorOnly):
     """Layer 3: one weapon. Use equips into its hand, Dismantle destroys
     (unequipped only), Return goes back to the weapons list."""
 
-    def __init__(self, cog: "LegionCog", author_id: int, player: Player, pw_id: int):
+    def __init__(
+        self,
+        cog: "LegionCog",
+        author_id: int,
+        player: Player,
+        pw_id: int,
+        can_reinforce: bool = False,
+    ):
         super().__init__(author_id=author_id)
         self.cog = cog
         self.player = player
         self.pw_id = pw_id
+        if not can_reinforce:
+            self.remove_item(self.reinforce)
 
     @discord.ui.button(label=INVENTORY_USE, style=discord.ButtonStyle.green)
     async def use(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await self.cog.press_detail_equip(interaction, self.player, self.pw_id)
+
+    @discord.ui.button(label=REINFORCE_TITLE, style=discord.ButtonStyle.primary)
+    async def reinforce(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.show_reinforce(interaction, self.player, self.pw_id)
 
     @discord.ui.button(label=INVENTORY_DISMANTLE, style=discord.ButtonStyle.gray)
     async def dismantle(
@@ -907,6 +909,47 @@ class WeaponDetailView(_AuthorOnly):
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await self.cog.show_inventory_category(interaction, self.player, KIND_WEAPONS)
+
+
+class ReinforceView(_AuthorOnly):
+    """Reinforcement: one try, or up to REINFORCE_BATCH stopping at the first
+    success. Buttons carry the level they were drawn for, so a stale press
+    can't roll at the next level's price."""
+
+    def __init__(
+        self,
+        cog: "LegionCog",
+        author_id: int,
+        player: Player,
+        pw_id: int,
+        level: int,
+        affordable: int,  # tries the bag covers; 0 also when maxed
+    ):
+        super().__init__(author_id=author_id)
+        self.cog = cog
+        self.player = player
+        self.pw_id = pw_id
+        for count in (1, REINFORCE_BATCH):
+            button = discord.ui.Button(
+                label=REINFORCE_BUTTON.format(count=count),
+                style=discord.ButtonStyle.success,
+                disabled=affordable < min(count, 2),  # xN = up to N
+                row=0,
+            )
+
+            async def press(interaction: discord.Interaction, tries=count) -> None:
+                await self.cog.do_reinforce(
+                    interaction, self.player, self.pw_id, level, tries
+                )
+
+            button.callback = press
+            self.add_item(button)
+
+    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary, row=1)
+    async def back(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.show_weapon_detail(interaction, self.player, self.pw_id)
 
 
 class CraftResultView(_AuthorOnly):
@@ -1189,7 +1232,9 @@ class CraftSurfaceView(_AuthorOnly):
 
 class RecipeDetailView(_AuthorOnly):
     """Craft layer 3: one recipe in full. Craft (disabled when unaffordable)
-    -> ephemeral confirm; Return -> the workstation."""
+    -> ephemeral confirm; Return -> the workstation. Cook/brew also get batch
+    buttons: xSTEP and x(as many as the bag covers). Forge upgrades add a select
+    for WHICH copy to consume, and Craft waits for that choice."""
 
     def __init__(
         self,
@@ -1198,22 +1243,74 @@ class RecipeDetailView(_AuthorOnly):
         player: Player,
         surface: str,
         recipe_id: int,
-        craftable: bool,
+        times: int,  # crafts the bag covers; 0 = can't craft
+        bases: list[PlayerWeapon] | None = None,  # None = consumes no weapon
     ):
         super().__init__(author_id=author_id)
         self.cog = cog
         self.player = player
         self.surface = surface
         self.recipe_id = recipe_id
-        self.craft_button.disabled = not craftable
+        self.base_id: int | None = None
+        self.craft_button.disabled = times < 1 or bases is not None
+        if bases:
+            self.add_item(self._base_select(bases, times))
+        if surface != "forge":
+            self.add_item(self._batch_button(CRAFT_BATCH_STEP, times))
+            if times > 1 and times != CRAFT_BATCH_STEP:
+                self.add_item(self._batch_button(times, times))
 
-    @discord.ui.button(label=CRAFT_ACTION, style=discord.ButtonStyle.success)
+    def _base_select(self, bases: list[PlayerWeapon], times: int) -> discord.ui.Select:
+        select = discord.ui.Select(
+            placeholder=CRAFT_BASE_PICK,
+            row=2,
+            options=[
+                discord.SelectOption(
+                    label=render.weapon_display(w),
+                    value=str(w.id),
+                    description=INVENTORY_POTENTIAL.format(
+                        pct=mutation_average(w.mutations)
+                    ),
+                )
+                for w in bases[:25]
+            ],
+        )
+
+        async def callback(interaction: discord.Interaction) -> None:
+            self.base_id = int(select.values[0])
+            for option in select.options:  # keep the choice visible
+                option.default = option.value == select.values[0]
+            self.craft_button.disabled = times < 1
+            await interaction.response.edit_message(view=self)
+
+        select.callback = callback
+        return select
+
+    def _batch_button(self, count: int, times: int) -> discord.ui.Button:
+        button = discord.ui.Button(
+            label=CRAFT_BATCH_LABEL.format(count=count),
+            style=discord.ButtonStyle.success,
+            disabled=times < count,
+            row=0,
+        )
+
+        async def callback(interaction: discord.Interaction) -> None:
+            await self.cog.confirm_craft(
+                interaction, self.player, self.recipe_id, count
+            )
+
+        button.callback = callback
+        return button
+
+    @discord.ui.button(label=CRAFT_ACTION, style=discord.ButtonStyle.success, row=0)
     async def craft_button(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        await self.cog.confirm_craft(interaction, self.player, self.recipe_id)
+        await self.cog.confirm_craft(
+            interaction, self.player, self.recipe_id, base_id=self.base_id
+        )
 
-    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary, row=1)
     async def back(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
@@ -1225,18 +1322,28 @@ class CraftConfirmView(_AuthorOnly):
     quality tell animation); Cancel closes."""
 
     def __init__(
-        self, cog: "LegionCog", author_id: int, player: Player, recipe_id: int
+        self,
+        cog: "LegionCog",
+        author_id: int,
+        player: Player,
+        recipe_id: int,
+        count: int = 1,
+        base_id: int | None = None,
     ):
         super().__init__(author_id=author_id, timeout=60)
         self.cog = cog
         self.player = player
         self.recipe_id = recipe_id
+        self.count = count
+        self.base_id = base_id
 
     @discord.ui.button(label=CONFIRM_TITLE, style=discord.ButtonStyle.success)
     async def yes(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        await self.cog.do_craft(interaction, self.player, self.recipe_id)
+        await self.cog.do_craft(
+            interaction, self.player, self.recipe_id, self.count, self.base_id
+        )
 
     @discord.ui.button(label=CANCEL_TITLE, style=discord.ButtonStyle.secondary)
     async def cancel(

@@ -302,6 +302,21 @@ class ExpeditionMixin(LegionCogBase):
                 interaction, content=strings.HUNTING_MOB_GONE, embed=None, view=None
             )
             return
+        # Resolve the channel BEFORE spawning: an ACTIVE run without a lobby
+        # timer would keep the legion "busy" until the next restart.
+        channel = (
+            interaction.guild.get_channel(legion.channel_id)
+            if legion.channel_id
+            else None
+        )
+        if channel is None:
+            await self._edit_tracked(
+                interaction,
+                content=strings.HUNTING_CHANNEL_GONE,
+                embed=None,
+                view=None,
+            )
+            return
         expires_at = datetime.now().astimezone() + timedelta(seconds=LOBBY_SECONDS)
         instance = await self.dungeons.spawn(
             legion, ground, mobs, expires_at, random_ground=is_random
@@ -316,12 +331,22 @@ class ExpeditionMixin(LegionCogBase):
             return
         await self.dungeons.join(instance, player)  # starter auto-joins
 
-        channel = interaction.guild.get_channel(legion.channel_id)
         embed = render.lobby_embed(
             ground, mobs, is_random, [player.username], expires_at, self.bot.color
         )
         lobby_view = LobbyView(self, instance.id)
-        message = await channel.send(embed=embed, view=lobby_view)
+        try:
+            message = await channel.send(embed=embed, view=lobby_view)
+        except discord.HTTPException as e:  # missing perms, channel just deleted
+            log.warning("Lobby post failed in channel {}: {}", channel.id, e)
+            await self.dungeons.void(instance)
+            await self._edit_tracked(
+                interaction,
+                content=strings.HUNTING_CHANNEL_GONE,
+                embed=None,
+                view=None,
+            )
+            return
         lobby_view.message = message
         await self._edit_tracked(
             interaction,

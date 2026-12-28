@@ -8,14 +8,23 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Sequence
 
 from maki.cogs.legion.constants import (
+    BUFF_SLOTS,
     CRAFT_DOUBLE_CHANCE_PER_LEVEL,
+    CRAFT_MASTERY_PTS_BASE,
+    CRAFT_MASTERY_PTS_PER_REQ,
+    FORGE_CARRY_DIVISOR,
+    FORGE_CARRY_MAX,
+    REINFORCE_STATS,
+    SHARD_DROPS_BY_DANGER,
+    SHARD_GATHER_PER_CHUNK,
     GATHER_BAG_BASE_HOURS,
     SKILL_TIER_MAX,
     SKILL_TIER_MULTIPLIERS,
     SkillTier,
     GATHER_BAG_HOURS_PER_LEVEL,
     GATHER_CHUNK_MINUTES,
-    GATHER_MASTERY_MAX_PER_AFK,
+    GATHER_BAG_MAX_HOURS,
+    GATHER_MASTERY_PER_CHUNK,
     LEGION_EXP_BASE,
     LEGION_UPGRADE_QTY_PER_MEMBER,
     MASTERY_EROSION_GRACE_HOURS,
@@ -142,6 +151,19 @@ def apply_mastery_drain(level: int, exp: int, pts: int) -> tuple[int, int, int, 
     return level, exp, drained, lost
 
 
+def zero_sum_pts(level: int, exp: int, pts: int) -> int:
+    """How much of a ``pts`` grant lands at/above the soft cap and therefore
+    drains the pool. Growth up to the cap is free; a big grant (batch craft,
+    long AFK) that crosses it pays only for the part past the cap."""
+    if level >= MASTERY_SOFT_CAP:
+        return pts
+    free = (
+        sum(mastery_level_cost(lv) for lv in range(level + 1, MASTERY_SOFT_CAP + 1))
+        - exp
+    )
+    return max(0, pts - free)
+
+
 @dataclass
 class MasteryGrant:
     """Outcome of a mastery grant, for the player-facing feedback log."""
@@ -176,20 +198,27 @@ def legion_upgrade_qty(base_qty: int, member_count: int) -> int:
 
 
 def roll_drops(
-    drops: Sequence[MobDrop], rolls: int, rng: random.Random | None = None
+    drops: Sequence[MobDrop],
+    rolls: int,
+    rng: random.Random | None = None,
+    empty_weight: int = 0,
 ) -> dict[int, int]:
     """Weighted loot-table picks. Returns ``{material_id: total_qty}``.
 
     Each roll picks one entry weighted by ``weight``, then rolls quantity
-    uniformly in ``[min_qty, max_qty]``.
+    uniformly in ``[min_qty, max_qty]``. ``empty_weight`` adds a "found
+    nothing" entry to the table (risky gather sites).
     """
     if not drops or rolls <= 0:
         return {}
     rng = rng or random
-    weights = [d.weight for d in drops]
+    entries = [*drops, None] if empty_weight > 0 else list(drops)
+    weights = [d.weight if d is not None else empty_weight for d in entries]
     result: dict[int, int] = {}
     for _ in range(rolls):
-        drop = rng.choices(drops, weights=weights, k=1)[0]
+        drop = rng.choices(entries, weights=weights, k=1)[0]
+        if drop is None:
+            continue
         qty = rng.randint(drop.min_qty, drop.max_qty)
         result[drop.material_id] = result.get(drop.material_id, 0) + qty
     return result
@@ -199,20 +228,67 @@ def roll_drops(
 
 
 def roll_mutations(
-    skill_ids: Sequence[int], legion_level: int, rng: random.Random | None = None
+    skill_ids: Sequence[int],
+    legion_level: int,
+    rng: random.Random | None = None,
+    bonus: int = 0,
 ) -> dict[str, int]:
     """Roll an effectiveness % for every skill on a forged weapon.
 
     Uniform [MUTATION_MIN, MUTATION_MAX], mean shifted up by legion level
-    (+MUTATION_LEGION_SHIFT per level, capped). Keys are stringified skill ids
+    (+MUTATION_LEGION_SHIFT per level, capped) plus ``bonus`` (quality carried
+    over from a consumed weapon, see ``carry_bonus``). Keys are stringified skill ids
     (JSON round-trip safe).
     """
     rng = rng or random
     shift = min(MUTATION_LEGION_SHIFT_CAP, legion_level * MUTATION_LEGION_SHIFT)
     return {
-        str(sid): rng.randint(MUTATION_MIN, MUTATION_MAX) + round(shift)
+        str(sid): rng.randint(MUTATION_MIN, MUTATION_MAX) + round(shift) + bonus
         for sid in skill_ids
     }
+
+
+def mutation_average(mutations: dict[str, int] | None) -> int:
+    """A weapon's potential %; flat weapons (starters) are 100."""
+    if not mutations:
+        return 100
+    return round(sum(mutations.values()) / len(mutations))
+
+
+def carry_bonus(mutations: dict[str, int] | None) -> int:
+    """Roll bonus a consumed weapon passes on. A poor one never hurts."""
+    over = max(0, mutation_average(mutations) - 100)
+    return min(FORGE_CARRY_MAX, over // FORGE_CARRY_DIVISOR)
+
+
+def reinforce_stats(category_key: str, level: int) -> dict[str, int]:
+    """Raw stats a +``level`` weapon of this category grants in total."""
+    pattern = REINFORCE_STATS.get(category_key, ())
+    total: dict[str, int] = {}
+    for i in range(level if pattern else 0):
+        for stat, value in pattern[i % len(pattern)].items():
+            total[stat] = total.get(stat, 0) + value
+    return total
+
+
+def reinforce_tries(rate: int, tries: int, rng: random.Random | None = None) -> tuple[int, bool]:
+    """Roll up to ``tries`` attempts at ``rate`` %, stopping at the first
+    success. ``(tries used, succeeded)``."""
+    rng = rng or random
+    for used in range(1, tries + 1):
+        if rng.random() * 100 < rate:
+            return used, True
+    return max(0, tries), False
+
+
+def roll_win_shards(danger: int, rng: random.Random | None = None) -> int:
+    danger = max(1, min(danger, max(SHARD_DROPS_BY_DANGER)))
+    return (rng or random).randint(*SHARD_DROPS_BY_DANGER[danger])
+
+
+def roll_gather_shards(chunks: int, rng: random.Random | None = None) -> int:
+    rng = rng or random
+    return sum(rng.randint(*SHARD_GATHER_PER_CHUNK) for _ in range(chunks))
 
 
 def quality_from_mutations(mutations: dict[str, int]) -> WeaponQuality:
@@ -356,13 +432,58 @@ def craft_double_chance(level: int) -> float:
     return min(1.0, max(0, level) * CRAFT_DOUBLE_CHANCE_PER_LEVEL)
 
 
+def craft_mastery_pts(recipe_req: int) -> int:
+    """Cook/brew mastery for ONE craft; harder recipes teach more."""
+    return CRAFT_MASTERY_PTS_BASE + max(0, recipe_req) * CRAFT_MASTERY_PTS_PER_REQ
+
+
+# --- Timed buffs ----------------------------------------------------------
+
+
+def _slot_buffs(buffs: dict | None, stat: str, now: float) -> dict[str, dict]:
+    """The still-active buffs sharing ``stat``'s slot (itself included)."""
+    slot = next((s for s in BUFF_SLOTS if stat in s), frozenset({stat}))
+    return {
+        k: b
+        for k, b in (buffs or {}).items()
+        if k in slot and isinstance(b, dict) and b.get("until", 0) > now
+    }
+
+
+def buff_would_downgrade(
+    buffs: dict | None, stat: str, value: int, now: float
+) -> bool:
+    """True if the new buff would push out a DIFFERENT stat or a stronger
+    value. Players may do that to themselves, never to someone else."""
+    return any(
+        k != stat or b.get("value", 0) > value
+        for k, b in _slot_buffs(buffs, stat, now).items()
+    )
+
+
+def put_stat_buff(
+    buffs: dict | None, stat: str, value: int, until: int, now: float
+) -> tuple[dict, list[str]]:
+    """``(new_buffs, replaced_stats)``: one buff per slot. Expired entries and
+    everything else in the slot are dropped; the other slot is untouched."""
+    replaced = [k for k in _slot_buffs(buffs, stat, now) if k != stat]
+    slot = next((s for s in BUFF_SLOTS if stat in s), frozenset({stat}))
+    kept = {
+        k: b
+        for k, b in (buffs or {}).items()
+        if k not in slot and isinstance(b, dict) and b.get("until", 0) > now
+    }
+    kept[stat] = {"value": value, "until": until}
+    return kept, replaced
+
+
 # --- Gathering ----------------------------------------------------------------
 
 
 def bag_hours(gather_level: int) -> int:
-    """Max counted AFK hours -- the gather mastery's whole job."""
+    """Max counted AFK hours, grown by gather mastery."""
     return min(
-        GATHER_MASTERY_MAX_PER_AFK,
+        GATHER_BAG_MAX_HOURS,
         GATHER_BAG_BASE_HOURS + gather_level * GATHER_BAG_HOURS_PER_LEVEL,
     )
 
@@ -370,10 +491,9 @@ def bag_hours(gather_level: int) -> int:
 def gather_payout_chunks(elapsed_minutes: int, gather_level: int) -> tuple[int, int]:
     """``(material_chunks, mastery_pts)`` for a stopped session.
 
-    Materials pay per 30-min chunk, mastery +1 per full hour, both capped by
-    the bag (counted hours).
+    Both pay per full GATHER_CHUNK_MINUTES chunk, capped by the bag (counted
+    hours).
     """
     counted = min(elapsed_minutes, bag_hours(gather_level) * 60)
     chunks = counted // GATHER_CHUNK_MINUTES
-    pts = min(counted // 60, GATHER_MASTERY_MAX_PER_AFK)
-    return chunks, pts
+    return chunks, chunks * GATHER_MASTERY_PER_CHUNK

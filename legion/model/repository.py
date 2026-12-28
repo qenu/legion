@@ -15,14 +15,21 @@ from maki.cogs.legion.calculator import (
     MasteryGrant,
     apply_mastery_drain,
     apply_mastery_gain,
+    carry_bonus,
     drainable_exp,
     get_regen_rate,
     legion_upgrade_qty,
     legion_level_cost,
     quality_from_mutations,
+    reinforce_tries,
+    roll_mutations,
     upgrade_ready,
+    zero_sum_pts,
 )
 from maki.cogs.legion.constants import (
+    REINFORCE_MAX,
+    REINFORCE_SHARD_KEY,
+    REINFORCE_STEPS,
     BASE_REGEN_PER_MINUTE,
     REVIVE_HP,
     REVIVE_MINUTES,
@@ -424,6 +431,92 @@ class InventoryRepo:
             quality=quality_from_mutations(mutations or {}),
         )
 
+    async def base_candidates(self, player: Player, recipe: Recipe) -> list[PlayerWeapon]:
+        """The player's unequipped copies of the weapon ``recipe`` consumes."""
+        return await PlayerWeapon.filter(
+            player=player, weapon_id=recipe.base_weapon_id, equipped_slot__isnull=True
+        ).prefetch_related("weapon")
+
+    async def take_weapon(self, player: Player, pw_id: int) -> bool:
+        """Destroy one UNEQUIPPED instance. False if it isn't there anymore
+        (equipped, dismantled or consumed since) -- the delete itself is the
+        check, so a weapon can never be spent twice."""
+        return bool(
+            await PlayerWeapon.filter(
+                id=pw_id, player=player, equipped_slot__isnull=True
+            ).delete()
+        )
+
+    async def forge(
+        self,
+        player: Player,
+        recipe: Recipe,
+        costs: dict[int, int],
+        skill_ids: list[int],
+        legion_level: int,
+        base_id: int | None = None,
+    ) -> tuple[PlayerWeapon | None, str]:
+        """Consume the materials (and the base weapon, if the recipe has one)
+        and grant the rolled result, all or nothing. ``(weapon, "")``, or
+        ``(None, "base" | "materials")`` naming what was missing."""
+        async with in_transaction():
+            bonus = 0
+            base = None
+            if recipe.base_weapon_id is not None:
+                base = await PlayerWeapon.filter(
+                    id=base_id or 0,
+                    player=player,
+                    weapon_id=recipe.base_weapon_id,
+                    equipped_slot__isnull=True,
+                ).first()
+                if base is None:
+                    return None, "base"
+                bonus = carry_bonus(base.mutations)
+            if not await self.consume(player, costs):
+                return None, "materials"
+            if base is not None and not await self.take_weapon(player, base.id):
+                raise RuntimeError("base weapon vanished mid-forge")  # rolls back
+            mutations = roll_mutations(skill_ids, legion_level, bonus=bonus)
+            return (
+                await self.grant_weapon(player, recipe.result_weapon, mutations),
+                "",
+            )
+
+    async def shard(self) -> Material | None:
+        """The reinforcement material; None until a patch has shipped it."""
+        return await Material.get_or_none(
+            key=REINFORCE_SHARD_KEY, status=ContentStatus.ENABLED
+        )
+
+    async def reinforce(
+        self, player: Player, pw_id: int, level: int, tries: int
+    ) -> tuple[int, int, bool] | None:
+        """Try to take a weapon from +``level`` to the next, up to ``tries``
+        times, stopping at the first success and charging only the tries used.
+        ``(tries used, shards spent, succeeded)``; None if the weapon is gone
+        or no longer at ``level`` (double press), used 0 = can't afford one."""
+        async with in_transaction():
+            pw = (
+                await PlayerWeapon.filter(id=pw_id, player=player, reinforce=level)
+                .select_for_update()
+                .first()
+            )
+            shard = await self.shard()
+            if pw is None or shard is None or level >= REINFORCE_MAX:
+                return None
+            weapon = await pw.weapon
+            if not weapon.main_weapon:
+                return None
+            rate, cost = REINFORCE_STEPS[level]
+            tries = min(tries, await self.quantity(player, shard) // cost)
+            used, success = reinforce_tries(rate, tries)
+            if used == 0 or not await self.consume(player, {shard.id: used * cost}):
+                return 0, 0, False
+            if success:
+                pw.reinforce = level + 1
+                await pw.save(update_fields=["reinforce"])
+            return used, used * cost, success
+
     async def equipped(self, player: Player, slot: WeaponSlot) -> PlayerWeapon | None:
         return await PlayerWeapon.get_or_none(
             player=player, equipped_slot=slot
@@ -603,14 +696,15 @@ class MasteryRepo:
             mastery, _ = await LifeSkillMastery.get_or_create(
                 player=player, skill=skill
             )
-            zero_sum = mastery.level >= MASTERY_SOFT_CAP
+            # Only the part past the soft cap drains (batches can cross it).
+            drain = zero_sum_pts(mastery.level, mastery.exp, pts)
             mastery.level, mastery.exp, gained = apply_mastery_gain(
                 mastery.level, mastery.exp, pts
             )
             await mastery.save(update_fields=["level", "exp"])
 
             grant = MasteryGrant(pts=pts, levels_gained=gained, category=skill.value)
-            if zero_sum:
+            if drain:
                 pool = GATHER_SKILLS if skill in GATHER_SKILLS else CRAFT_SKILLS
                 victims = [
                     m
@@ -622,7 +716,7 @@ class MasteryRepo:
                 if victims:
                     victim = random.choice(victims)
                     victim.level, victim.exp, drained, lost = apply_mastery_drain(
-                        victim.level, victim.exp, pts
+                        victim.level, victim.exp, drain
                     )
                     await victim.save(update_fields=["level", "exp"])
                     grant.drained_from = victim.skill.value
@@ -806,6 +900,12 @@ class DungeonRepo:
     async def expire(self, instance: DungeonInstance) -> None:
         """Close a lobby that hit its deadline with nobody joined."""
         instance.status = DungeonStatus.EXPIRED
+        instance.ended_at = datetime.now().astimezone()
+        await instance.save(update_fields=["status", "ended_at"])
+
+    async def void(self, instance: DungeonInstance) -> None:
+        """Close a run whose lobby could never be posted, freeing the legion."""
+        instance.status = DungeonStatus.VOIDED
         instance.ended_at = datetime.now().astimezone()
         await instance.save(update_fields=["status", "ended_at"])
 

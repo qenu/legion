@@ -168,11 +168,13 @@ MATCHUPS = [
     ("sunken_quarry", ["high_sword", "high_bow", "high_staff"]),
     ("spider_nest", ["high_sword", "high_bow", "high_staff"]),
     ("sunken_quarry", ["mid_sword", "mid_bow", "mid_staff"]),
-    ("gloomy_cavern", ["end_sword", "end_bow", "end_staff"]),
-    ("gloomy_cavern", ["end_tank", "end_sword", "end_bow", "end_staff"]),
+    ("ancient_ruins", ["end_sword", "end_bow", "end_staff"]),
+    ("ancient_ruins", ["end_tank", "end_sword", "end_bow", "end_staff"]),
     ("spider_nest_depths", ["end_sword", "end_bow", "end_staff"]),
     ("spider_nest_depths", ["end_tank", "end_sword", "end_bow", "end_staff"]),
     ("spider_nest_depths", ["high_sword", "high_bow", "high_staff"]),
+    ("desolate_graveyard", ["end_sword", "end_bow", "end_staff"]),
+    ("desolate_graveyard", ["high_sword", "high_bow", "high_staff"]),
 ]
 
 print(f"{'ground':20} {'party':42} {'win%':>5} {'death%':>6} {'rounds':>6} {'hp_left':>7} {'timeout%':>8}")

@@ -7,6 +7,8 @@ import discord
 
 from maki.cogs.legion import strings
 from maki.cogs.legion.calculator import (
+    mutation_average,
+    reinforce_stats,
     CombatantStats,
     eval_formula,
     legion_level_cost,
@@ -15,6 +17,12 @@ from maki.cogs.legion.calculator import (
     tier_scaled,
 )
 from maki.cogs.legion.constants import (
+    FORGE_CARRY_MAX,
+    REINFORCE_BATCH,
+    REINFORCE_MAX,
+    REINFORCE_STEPS,
+    FULL_HEAL_VALUE,
+    RESIST_KEYS,
     BAR_LENGTH,
     CRAFT_SURFACE_PAGE_SIZE,
     LOBBY_SECONDS,
@@ -646,11 +654,59 @@ def mastery_embed(
     return embed
 
 
-def _weapon_display(pw: PlayerWeapon) -> str:
+def weapon_display(pw: PlayerWeapon) -> str:
     quality = strings.WEAPON_QUALITY_NAMES.get(pw.quality.value, pw.quality.value)
-    return strings.INVENTORY_WEAPON_NAME.format(
+    name = strings.INVENTORY_WEAPON_NAME.format(
         quality=quality, weapon=pw.weapon.name
     ).strip()
+    return f"{name} +{pw.reinforce}" if pw.reinforce else name
+
+
+def reinforce_text(category_key: str, level: int) -> str:
+    """The raw stats of a +level weapon as one line."""
+    return (
+        "、".join(
+            strings.SKILL_PASSIVE_DESCRIPTION.get(stat, "{value:,}").format(value=v)
+            for stat, v in reinforce_stats(category_key, level).items()
+        )
+        or strings.INVENTORY_EMPTY
+    )
+
+
+def reinforce_embed(
+    pw: PlayerWeapon, shard: Material, have: int, color: discord.Colour
+) -> discord.Embed:
+    """The reinforcement screen: odds, price and what the next level gives."""
+    level = pw.reinforce
+    key = pw.weapon.category.key
+    embed = discord.Embed(
+        title=f"{strings.REINFORCE_TITLE} — {weapon_display(pw)}", color=color
+    )
+    embed.add_field(
+        name=strings.REINFORCE_NOW, value=reinforce_text(key, level), inline=False
+    )
+    if level >= REINFORCE_MAX:
+        embed.description = strings.REINFORCE_MAXED
+        return embed
+    rate, cost = REINFORCE_STEPS[level]
+    embed.description = "\n".join(
+        [
+            f"**{strings.REINFORCE_NEXT.format(level=level, next=level + 1)}**",
+            strings.REINFORCE_RATE.format(rate=rate),
+            strings.REINFORCE_COST.format(name=shard.name, cost=cost, have=have),
+        ]
+    )
+    embed.add_field(
+        name=strings.REINFORCE_AFTER,
+        value=reinforce_text(key, level + 1),
+        inline=False,
+    )
+    embed.set_footer(
+        text=strings.REINFORCE_HINT
+        + "\n"
+        + strings.REINFORCE_BATCH_HINT.format(count=REINFORCE_BATCH)
+    )
+    return embed
 
 
 def inventory_home_embed(
@@ -665,12 +721,21 @@ def inventory_home_embed(
         for s in stacks
         if s.quantity > 0
     ]
-    embed.add_field(
-        name=strings.INVENTORY_MATERIALS_TITLE,
-        value=", ".join(mat_lines)[:3000] or strings.INVENTORY_EMPTY,
-        inline=False,
-    )
-    equipped_lines = [f"**{_weapon_display(w)}**" for w in equipped]
+    # Split across fields on item boundaries: a full bag outgrows the 1024-char
+    # field cap, and Discord rejects the whole embed when it does.
+    chunks: list[str] = []
+    for line in mat_lines:
+        if chunks and len(chunks[-1]) + 2 + len(line) <= EMBED_FIELD_VALUE_LIMIT:
+            chunks[-1] += f", {line}"
+        else:
+            chunks.append(line)
+    for i, chunk in enumerate(chunks or [strings.INVENTORY_EMPTY]):
+        embed.add_field(
+            name=strings.INVENTORY_MATERIALS_TITLE if i == 0 else BLANK_FIELD_NAME,
+            value=chunk,
+            inline=False,
+        )
+    equipped_lines = [f"**{weapon_display(w)}**" for w in equipped]
     embed.add_field(
         name=strings.INVENTORY_EQUIPPED_TITLE,
         value="\n".join(equipped_lines) or strings.INVENTORY_EMPTY,
@@ -694,10 +759,11 @@ def inventory_weapons_embed(
         if w.equipped_slot:
             details.append(strings.INVENTORY_EQUIPPED)
         if w.mutations:
-            avg = round(sum(w.mutations.values()) / len(w.mutations))
-            details.append(strings.INVENTORY_POTENTIAL.format(pct=avg))
+            details.append(
+                strings.INVENTORY_POTENTIAL.format(pct=mutation_average(w.mutations))
+            )
         embed.add_field(
-            name=f"{_weapon_display(w)}",
+            name=f"{weapon_display(w)}",
             value=" · ".join(details),
             inline=False,
         )
@@ -717,6 +783,7 @@ def recipe_detail_embed(
     weapon_mastery: int = 0,
     material=None,
     mutation_range: tuple[int, int] | None = None,
+    base: tuple | None = None,  # (Weapon consumed, unequipped copies owned)
 ) -> discord.Embed:
     """Craft layer 3: what a recipe makes (base stats -- mutations roll at
     craft time), what it costs, and whether the player can afford it."""
@@ -730,6 +797,8 @@ def recipe_detail_embed(
                     low=mutation_range[0], high=mutation_range[1]
                 )
             )
+        if base is not None:
+            desc_parts.append(strings.CRAFT_BASE_CARRY.format(max=FORGE_CARRY_MAX))
         if weapon.description:
             desc_parts.append(weapon.description)
     elif material is not None:
@@ -797,6 +866,16 @@ def recipe_detail_embed(
         )
         for mat, need, have in inputs
     ]
+    if base is not None:
+        base_weapon, owned = base
+        mat_lines.insert(
+            0,
+            strings.CRAFT_BASE_LINE.format(
+                mark=strings.CHECK_EMOJI if owned else strings.CROSS_EMOJI,
+                name=base_weapon.name,
+                have=owned,
+            ),
+        )
     embed.add_field(
         name=strings.CRAFT_MATS_TITLE,
         value="\n".join(mat_lines) or strings.INVENTORY_EMPTY,
@@ -828,11 +907,16 @@ def weapon_detail_embed(
     if muts:
         avg = round(sum(muts.values()) / len(muts))
         desc_parts.append(strings.INVENTORY_POTENTIAL.format(pct=avg))
+    if pw.reinforce:
+        desc_parts.append(
+            f"{strings.REINFORCE_LEVEL.format(level=pw.reinforce)}: "
+            f"{reinforce_text(category.key, pw.reinforce)}"
+        )
     if pw.weapon.description:
         desc_parts.append(pw.weapon.description)
 
     embed = discord.Embed(
-        title=_weapon_display(pw),
+        title=weapon_display(pw),
         description="\n".join(desc_parts),
         color=color,
     )
@@ -885,15 +969,16 @@ def weapon_detail_embed(
 
 def material_effect_lines(material: Material) -> list[str]:
     """Effect text for a consumable material, honoring its kind and stat:
-    FOOD -> regen buff or timed combat-stat buff (with duration); POTION /
-    legacy consumable -> instant heal (+ the revive tag for potions). Empty
+    FOOD -> regen buff or timed combat-stat buff (with duration); *_res
+    POTION -> timed resistance buff; other POTION / legacy consumable ->
+    instant heal (+ the revive tag for potions). Empty
     for plain crafting mats. THE one place this logic lives -- inventory and
     recipe details must never drift apart again."""
     if not material.stat_bonus_value:
         return []
     kind = material.kind.value
     stype = material.stat_bonus_type.value if material.stat_bonus_type else "hp"
-    if kind == "food":
+    if kind == "food" or stype in RESIST_KEYS:
         if stype in ("regen", "hp"):
             return [
                 strings.INVENTORY_REGEN_EFFECT.format(
@@ -908,7 +993,10 @@ def material_effect_lines(material: Material) -> list[str]:
                 duration=material.duration or 0,
             )
         ]
-    lines = [strings.INVENTORY_HEAL_EFFECT.format(value=material.stat_bonus_value)]
+    if material.stat_bonus_value >= FULL_HEAL_VALUE:
+        lines = [strings.INVENTORY_FULL_HEAL_EFFECT]
+    else:
+        lines = [strings.INVENTORY_HEAL_EFFECT.format(value=material.stat_bonus_value)]
     if kind == "potion":
         lines.append(strings.POTION_REVIVE_TAG)
     return lines
@@ -1099,6 +1187,21 @@ def legion_settings_embed(
 # --- gathering -------------------------------------------------------------------
 
 
+def yield_names(yields: list, gather_level: int) -> list[str]:
+    """SiteYield rows (material prefetched) as display names, tagging the ones
+    this player's gather mastery hasn't unlocked yet."""
+    return [
+        (
+            y.material.name
+            if y.mastery_level_required <= gather_level
+            else strings.GATHER_YIELD_LOCKED.format(
+                material=y.material.name, req=y.mastery_level_required
+            )
+        )
+        for y in sorted(yields, key=lambda y: y.mastery_level_required)
+    ]
+
+
 def gather_idle_embed(
     sites: list[GatherSite],
     yields_by_site: dict[int, list[str]],
@@ -1113,7 +1216,11 @@ def gather_idle_embed(
         mats = ", ".join(yields_by_site.get(site.id, [])) or strings.DNE_TITLE
         embed.add_field(
             name=f"{'⛏️' if site.skill.value == 'mine' else '🌿'} {site.name}",
-            value=f"{site.description or ''}\n{strings.GATHER_YIELDS}: {mats}".strip(),
+            value=(
+                f"{site.description or ''}"
+                + (f" {strings.GATHER_MAY_BE_EMPTY}" if site.empty_weight else "")
+                + f"\n{strings.GATHER_YIELDS}: {mats}"
+            ).strip(),
             inline=False,
         )
     return embed

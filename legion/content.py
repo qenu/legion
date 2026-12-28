@@ -9,9 +9,15 @@ apply (rows are never hard-deleted; the /patch review shows removals).
 """
 
 PATCH: dict = {
-    "version": "0.2.8",
-    "notes": "Added tail_soup material and updated grim_spider stats.",
+    "version": "0.4.0",
+    "notes": "Legion Lv6: the Desolate Graveyard and its undead, and the bone longbow. Dark stone golems are more common and drop their core more often. Reinforcement: main-hand weapons go up to +10 with magic shards from expeditions and gathering. Weapon tree: later weapons are forged from earlier ones and inherit part of their quality; burning_blade and sleeve_arrow toned down, spider_fang_blade improved. Life skill rework: new ingredients, dishes and potions, site yields unlocked by gather mastery, batch crafting, one combat food at a time.",
     "materials": [
+        {
+            "key": "magic_shard",
+            "name": "魔晶碎片",
+            "rarity": 2,
+            "description": "蘊含魔力的結晶碎片，可用來強化武器。",
+        },
         {
             "key": "iron_ore",
             "name": "鐵礦石",
@@ -91,7 +97,7 @@ PATCH: dict = {
             "kind": "potion",
             "rarity": 1,
             "stat_bonus_type": "hp",
-            "stat_bonus_value": 5,
+            "stat_bonus_value": 15,
             "description": "小小一瓶，能快速回復少量生命。",
         },
         {
@@ -174,8 +180,8 @@ PATCH: dict = {
             "kind": "potion",
             "rarity": 2,
             "stat_bonus_type": "hp",
-            "stat_bonus_value": 30,
-            "description": "紅色的藥水，能快速回復少量生命。",
+            "stat_bonus_value": 60,
+            "description": "紅色的藥水，能快速回復生命。",
         },
         {
             "key": "poison_gland",
@@ -200,9 +206,10 @@ PATCH: dict = {
             "name": "綠色藥水",
             "kind": "potion",
             "rarity": 2,
-            "stat_bonus_type": "hp",
-            "stat_bonus_value": 30,
-            "description": "綠色的藥水，能快速回復少量生命。",
+            "stat_bonus_type": "poison_res",
+            "stat_bonus_value": 4,
+            "duration": 30,
+            "description": "綠色的藥水，喝下後能抵抗一些毒素。",
         },
         {
             "key": "ancient_golem_core",
@@ -237,8 +244,190 @@ PATCH: dict = {
         {
             "key": "tail_soup",
             "name": "尾骨湯",
+            "kind": "food",
             "rarity": 2,
+            "stat_bonus_type": "def",
+            "stat_bonus_value": 5,
+            "duration": 30,
             "description": "用尾骨熬製的湯，滋味獨特。",
+        },
+        {
+            "key": "ice_golem_core",
+            "name": "冰霜魔像核心",
+            "rarity": 4,
+            "description": "寒氣逼人的核心，觸碰時指尖會結霜。",
+        },
+        {
+            "key": "rock_golem_core",
+            "name": "岩石魔像核心",
+            "rarity": 4,
+            "description": "沉重無比的核心，堅硬得難以留下刮痕。",
+        },
+        {
+            "key": "enchanted_golem_core",
+            "name": "附魔魔像核心",
+            "rarity": 4,
+            "description": "刻滿符文的核心，隱隱流動著魔力。",
+        },
+        {
+            "key": "lava_golem_core",
+            "name": "熔岩魔像核心",
+            "rarity": 4,
+            "description": "內部仍有熔岩翻湧的核心，熱得燙手。",
+        },
+        {
+            "key": "frost_essence",
+            "name": "冰霜精華",
+            "rarity": 3,
+            "description": "凝結成晶的寒氣，永遠不會融化。",
+        },
+        {
+            "key": "magic_essence",
+            "name": "魔法精華",
+            "rarity": 3,
+            "description": "純粹的魔力結晶，在黑暗中微微發光。",
+        },
+        {
+            "key": "fire_essence",
+            "name": "火焰精華",
+            "rarity": 3,
+            "description": "封存在結晶中的火焰，仍在靜靜燃燒。",
+        },
+        {
+            "key": "rock_salt",
+            "name": "岩鹽",
+            "rarity": 2,
+            "description": "礦坑裡敲下來的鹽塊，烹飪用得上。",
+        },
+        {
+            "key": "sulfur",
+            "name": "硫磺",
+            "rarity": 2,
+            "description": "黃色的礦物，味道有點刺鼻。",
+        },
+        {
+            "key": "meteoric_iron",
+            "name": "隕鐵",
+            "rarity": 4,
+            "description": "從天上掉下來的鐵塊，非常少見。",
+        },
+        {
+            "key": "mint",
+            "name": "薄荷",
+            "rarity": 2,
+            "description": "聞起來很清涼的葉子。",
+        },
+        {
+            "key": "night_flower",
+            "name": "夜花",
+            "rarity": 3,
+            "description": "只在晚上開的花。",
+        },
+        {
+            "key": "bay_leaf",
+            "name": "香葉",
+            "rarity": 4,
+            "description": "香氣濃郁的葉子，燉煮時放一片就夠了。",
+        },
+        {
+            "key": "garden_salad",
+            "name": "野菜沙拉",
+            "kind": "food",
+            "rarity": 1,
+            "stat_bonus_type": "speed",
+            "stat_bonus_value": 1,
+            "duration": 30,
+            "description": "剛摘的野菜，拌一拌就能吃。",
+        },
+        {
+            "key": "roast_rabbit",
+            "name": "烤兔腿",
+            "kind": "food",
+            "rarity": 2,
+            "stat_bonus_type": "atk",
+            "stat_bonus_value": 4,
+            "duration": 30,
+            "description": "撒了鹽的烤兔腿，外皮很脆。",
+        },
+        {
+            "key": "raspberry_pie",
+            "name": "樹莓派",
+            "kind": "food",
+            "rarity": 2,
+            "stat_bonus_type": "taunt",
+            "stat_bonus_value": 10,
+            "duration": 30,
+            "description": "香味飄得很遠，容易引來注意。",
+        },
+        {
+            "key": "mint_spring_roll",
+            "name": "薄荷春捲",
+            "kind": "food",
+            "rarity": 3,
+            "stat_bonus_type": "speed",
+            "stat_bonus_value": 6,
+            "duration": 30,
+            "description": "加了薄荷的春捲，吃完很有精神。",
+        },
+        {
+            "key": "herb_risotto",
+            "name": "香草燉飯",
+            "kind": "food",
+            "rarity": 4,
+            "stat_bonus_type": "atk",
+            "stat_bonus_value": 8,
+            "duration": 60,
+            "description": "用尾骨湯慢慢煮的燉飯，很有飽足感。",
+        },
+        {
+            "key": "mint_potion",
+            "name": "薄荷藥水",
+            "kind": "potion",
+            "rarity": 3,
+            "stat_bonus_type": "hp",
+            "stat_bonus_value": 90,
+            "description": "清涼的藥水，能回復不少生命。",
+        },
+        {
+            "key": "fireproof_potion",
+            "name": "抗火藥水",
+            "kind": "potion",
+            "rarity": 3,
+            "stat_bonus_type": "fire_res",
+            "stat_bonus_value": 10,
+            "duration": 30,
+            "description": "喝起來有硫磺味，能抵擋火焰。",
+        },
+        {
+            "key": "antitoxin_potion",
+            "name": "抗毒藥水",
+            "kind": "potion",
+            "rarity": 3,
+            "stat_bonus_type": "poison_res",
+            "stat_bonus_value": 8,
+            "duration": 30,
+            "description": "比綠色藥水更能抵抗毒素。",
+        },
+        {
+            "key": "special_tonic",
+            "name": "特效藥",
+            "kind": "potion",
+            "rarity": 4,
+            "stat_bonus_type": "hp",
+            "stat_bonus_value": 9999,
+            "description": "能讓人完全恢復，陣亡時也能使用。",
+        },
+        {
+            "key": "old_bone",
+            "name": "枯骨",
+            "rarity": 3,
+            "description": "墓地裡隨處可見的骨頭，乾燥而堅硬。",
+        },
+        {
+            "key": "burial_cloth",
+            "name": "裹屍布",
+            "rarity": 3,
+            "description": "包裹亡者的舊布，帶著一絲寒意。",
         },
     ],
     "categories": [
@@ -388,7 +577,7 @@ PATCH: dict = {
         {
             "key": "flame_throw",
             "name": "火焰噴射",
-            "effect_type": "damage",
+            "effect_type": "fire_damage",
             "effect_value": "{player.attack} + 20",
             "cooldown": 3,
         },
@@ -417,7 +606,7 @@ PATCH: dict = {
             "key": "fire_slash",
             "name": "火焰斬擊",
             "effect_type": "burn",
-            "effect_value": "{player.attack} + 10",
+            "effect_value": "{player.attack} * 50%",
             "cooldown": 1,
         },
         {
@@ -460,6 +649,27 @@ PATCH: dict = {
             "name": "致命一擊",
             "effect_type": "damage",
             "effect_value": "{player.attack} * 2 + 10",
+            "cooldown": 3,
+        },
+        {
+            "key": "ice_blast",
+            "name": "冰霜衝擊",
+            "effect_type": "cold_damage",
+            "effect_value": "{player.attack} + 15",
+            "cooldown": 3,
+        },
+        {
+            "key": "lava_blast",
+            "name": "熔岩衝擊",
+            "effect_type": "fire_damage",
+            "effect_value": "{player.attack} + 15",
+            "cooldown": 3,
+        },
+        {
+            "key": "grave_chill",
+            "name": "墓寒",
+            "effect_type": "freeze",
+            "effect_value": "{player.attack} * 20%",
             "cooldown": 3,
         },
     ],
@@ -575,6 +785,24 @@ PATCH: dict = {
             "name": "火焰弱點",
             "stat_bonus_type": "fire_res",
             "stat_bonus_value": -5
+        },
+        {
+            "key": "ice_mastery",
+            "name": "冰霜精通",
+            "stat_bonus_type": "cold_res",
+            "stat_bonus_value": 5,
+        },
+        {
+            "key": "magic_mastery",
+            "name": "魔法精通",
+            "stat_bonus_type": "fire_res",
+            "stat_bonus_value": 5,
+        },
+        {
+            "key": "undead_body",
+            "name": "亡者之軀",
+            "stat_bonus_type": "poison_res",
+            "stat_bonus_value": 8,
         },
     ],
     "weapons": [
@@ -701,8 +929,8 @@ PATCH: dict = {
             "key": "sleeve_arrow",
             "name": "袖箭",
             "category": "bow",
-            "actives": [{"skill": "piercing_shot", "tier": 1, "req": 2}],
-            "passives": [{"skill": "fleetfoot", "tier": 1, "req": 3}],
+            "actives": [{"skill": "barbed_arrow", "tier": 2, "req": 2}],
+            "passives": [],
             "main_weapon": False,
         },
         {
@@ -738,7 +966,7 @@ PATCH: dict = {
             "category": "sword",
             "actives": [
                 {"skill": "fire_slash", "tier": 1, "req": 5},
-                {"skill": "cleave", "tier": 2, "req": 2},
+                {"skill": "cleave", "tier": 3, "req": 2},
             ],
             "passives": [
                 {"skill": "grit", "tier": 2, "req": 4},
@@ -751,12 +979,14 @@ PATCH: dict = {
             "name": "蜘蛛牙",
             "category": "sword",
             "actives": [
-                {"skill": "poison_fang", "tier": 4, "req": 5},
-                {"skill": "slash", "tier": 3, "req": 4},
+                {"skill": "poison_bite", "tier": 4, "req": 5},
+                {"skill": "slash", "tier": 3, "req": 2},
+                {"skill": "cleave", "tier": 3, "req": 4},
             ],
             "passives": [
                 {"skill": "grit", "tier": 2, "req": 4},
                 {"skill": "focus", "tier": 2, "req": 4},
+                {"skill": "enrage", "tier": 1, "req": 5},
                 {"skill": "haste", "tier": 3, "req": 7},
             ],
         },
@@ -842,6 +1072,20 @@ PATCH: dict = {
                 {"skill": "consumption", "tier": 1, "req": 7}
             ],
         },
+        {
+            "key": "bone_bow",
+            "name": "骸骨長弓",
+            "category": "bow",
+            "actives": [
+                {"skill": "focus_shot", "tier": 3, "req": 2},
+                {"skill": "barbed_arrow", "tier": 4, "req": 4},
+            ],
+            "passives": [
+                {"skill": "fleetfoot", "tier": 3, "req": 2},
+                {"skill": "focus", "tier": 3, "req": 4},
+                {"skill": "haste", "tier": 2, "req": 6},
+            ],
+        },
     ],
     "mobs": [
         {
@@ -895,7 +1139,7 @@ PATCH: dict = {
             ],
             "drops": [
                 {"material": "sunherb", "weight": 2, "min": 1, "max": 1},
-                {"material": "rabbit_foot", "weight": 1, "min": 1, "max": 1},
+                {"material": "rabbit_foot", "weight": 2, "min": 1, "max": 1},
             ],
         },
         {
@@ -1049,9 +1293,9 @@ PATCH: dict = {
                 }
             ],
             "drops": [
-                {"material": "dark_golem_core", "weight": 1, "min": 1, "max": 1},
-                {"material": "rough_stone", "weight": 3, "min": 2, "max": 4},
-                {"material": "iron_ore", "weight": 2, "min": 1, "max": 2},
+                {"material": "dark_golem_core", "weight": 5, "min": 1, "max": 1},
+                {"material": "rough_stone", "weight": 6, "min": 2, "max": 4},
+                {"material": "iron_ore", "weight": 4, "min": 1, "max": 2},
             ],
         },
         {
@@ -1256,6 +1500,7 @@ PATCH: dict = {
             "drops": [
                 {"material": "spider_fang", "weight": 2, "min": 1, "max": 2},
                 {"material": "spider_silk", "weight": 1, "min": 1, "max": 1},
+                {"material": "spider_eye", "weight": 1, "min": 1, "max": 1},
             ],
         },
         {
@@ -1499,7 +1744,123 @@ PATCH: dict = {
                 {"material": "moss_patch", "weight": 2, "min": 1, "max": 2},
                 {"material": "rough_stone", "weight": 3, "min": 2, "max": 4},
             ],
-        }
+        },
+        # The undead series: the graveyard (Lv6) is its base tier; the fortress
+        # and the throne follow at later legion levels.
+        {
+            "key": "skeleton",
+            "name": "骷髏",
+            "tier": 3,
+            "rounds_limit": 9,
+            "hp": 102,
+            "atk": 31,
+            "def": 5,
+            "speed": 8,
+            "skills": [
+                {"skill": "slash", "cooldown": 1, "hp_threshold": 1.0},
+            ],
+            "passives": [
+                {"skill": "undead_body"},
+                {"skill": "flame_weakness"},
+            ],
+            "drops": [
+                {"material": "old_bone", "weight": 3, "min": 1, "max": 2},
+                {"material": "iron_ore", "weight": 1, "min": 1, "max": 2},
+            ],
+        },
+        {
+            "key": "bone_hound",
+            "name": "骷髏犬",
+            "tier": 3,
+            "rounds_limit": 9,
+            "hp": 94,
+            "atk": 31,
+            "def": 3,
+            "speed": 13,
+            "skills": [
+                {"skill": "rending_howl", "cooldown": 3, "hp_threshold": 1.0},
+            ],
+            "passives": [
+                {"skill": "undead_body"},
+                {"skill": "flame_weakness"},
+                {
+                    "skill": "haste",
+                    "requirement_type": "hp_below",
+                    "requirement_value": 0.5,
+                },
+            ],
+            "drops": [
+                {"material": "old_bone", "weight": 3, "min": 1, "max": 2},
+                {"material": "wolf_fang", "weight": 1, "min": 1, "max": 2},
+            ],
+        },
+        {
+            "key": "rotting_corpse",
+            "name": "腐屍",
+            "tier": 3,
+            "rounds_limit": 9,
+            "hp": 246,
+            "atk": 32,
+            "def": 8,
+            "speed": 4,
+            "skills": [
+                {"skill": "poison_fang", "cooldown": 3, "hp_threshold": 1.0},
+                {"skill": "smash", "cooldown": 2, "hp_threshold": 1.0},
+            ],
+            "passives": [
+                {"skill": "undead_body"},
+                {"skill": "flame_weakness"},
+            ],
+            "drops": [
+                {"material": "burial_cloth", "weight": 2, "min": 1, "max": 1},
+                {"material": "old_bone", "weight": 2, "min": 1, "max": 2},
+                {"material": "poison_gland", "weight": 1, "min": 1, "max": 1},
+            ],
+        },
+        {
+            "key": "wraith",
+            "name": "幽魂",
+            "tier": 4,
+            "rounds_limit": 9,
+            "hp": 138,
+            "atk": 35,
+            "def": 4,
+            "speed": 10,
+            "skills": [
+                {"skill": "grave_chill", "cooldown": 3, "hp_threshold": 1.0},
+            ],
+            "passives": [
+                {"skill": "undead_body"},
+                {"skill": "flame_weakness"},
+            ],
+            "drops": [
+                {"material": "burial_cloth", "weight": 3, "min": 1, "max": 2},
+                {"material": "night_flower", "weight": 1, "min": 1, "max": 1},
+            ],
+        },
+        {
+            "key": "grave_keeper",
+            "name": "守墓人",
+            "tier": 4,
+            "rounds_limit": 9,
+            "hp": 377,
+            "atk": 44,
+            "def": 14,
+            "speed": 6,
+            "skills": [
+                {"skill": "cleave", "cooldown": 3, "hp_threshold": 1.0},
+                {"skill": "dazing_blow", "cooldown": 3, "hp_threshold": 1.0},
+            ],
+            "passives": [
+                {"skill": "undead_body"},
+                {"skill": "flame_weakness"},
+            ],
+            "drops": [
+                {"material": "burial_cloth", "weight": 2, "min": 2, "max": 3},
+                {"material": "old_bone", "weight": 2, "min": 3, "max": 5},
+                {"material": "silver_ore", "weight": 1, "min": 2, "max": 4},
+            ],
+        },
     ],
     "grounds": [
         {
@@ -1551,7 +1912,7 @@ PATCH: dict = {
                 {"mob": "rock_slime", "weight": 2},
                 {"mob": "cave_spider", "weight": 1},
                 {"mob": "stone_golem", "weight": 3},
-                {"mob": "dark_stone_golem", "weight": 1},
+                {"mob": "dark_stone_golem", "weight": 2},
             ],
         },
         {
@@ -1619,7 +1980,27 @@ PATCH: dict = {
                 {"mobs": ["mossy_ancient_golem", "dark_stone_golem"], "weight": 1},
             ],
         },
+        {
+            "key": "desolate_graveyard",
+            "name": "荒廢墓地",
+            "danger": 5,
+            "min_legion_level": 6,
+            "description": "無人看守的墓地，入夜後總能聽見骨頭摩擦的聲音。",
+            "pool": [
+                {"mobs": ["skeleton", "skeleton"], "weight": 3},
+                {"mobs": ["bone_hound", "bone_hound"], "weight": 2},
+                {"mob": "rotting_corpse", "weight": 3},
+                {"mobs": ["rotting_corpse", "skeleton"], "weight": 3},
+                {"mobs": ["wraith", "skeleton"], "weight": 2},
+                {"mobs": ["skeleton", "skeleton", "bone_hound"], "weight": 2},
+                {"mob": "grave_keeper", "weight": 1},
+                {"mobs": ["grave_keeper", "skeleton"], "weight": 1},
+            ],
+        },
     ],
+    # Gather sites. min_legion_level opens the site; a yield's "req" is the
+    # player's own mine/garden mastery needed before it joins their roll table
+    # (at least one yield needs no req). "empty_weight" = chance of nothing.
     "sites": [
         {
             "key": "old_mines_site",
@@ -1630,6 +2011,7 @@ PATCH: dict = {
             "yields": [
                 {"material": "iron_ore", "weight": 2, "min": 1, "max": 2},
                 {"material": "rough_stone", "weight": 3, "min": 1, "max": 3},
+                {"material": "rock_salt", "weight": 1, "min": 1, "max": 2, "req": 2},
             ],
         },
         {
@@ -1641,6 +2023,7 @@ PATCH: dict = {
             "yields": [
                 {"material": "sunherb", "weight": 3, "min": 1, "max": 2},
                 {"material": "duskberry", "weight": 2, "min": 1, "max": 2},
+                {"material": "mint", "weight": 1, "min": 1, "max": 2, "req": 2},
             ],
         },
         {
@@ -1652,7 +2035,7 @@ PATCH: dict = {
             "yields": [
                 {"material": "iron_ore", "weight": 3, "min": 2, "max": 3},
                 {"material": "golem_core", "weight": 1, "min": 1, "max": 1},
-                {"material": "silver_ore", "weight": 1, "min": 1, "max": 1},
+                {"material": "sulfur", "weight": 1, "min": 1, "max": 2, "req": 3},
             ],
         },
         {
@@ -1673,10 +2056,11 @@ PATCH: dict = {
             "skill": "mine",
             "min_legion_level": 5,
             "description": "曾經的要塞，如今只剩下斷垣殘壁。",
+            "empty_weight": 5,  # risky site: "found nothing" next to the yields
             "yields": [
-                {"material": "rough_stone", "weight": 1, "min": 1, "max": 4},
-                {"material": "iron_ore", "weight": 1, "min": 1, "max": 3},
-                {"material": "silver_ore", "weight": 1, "min": 1, "max": 2},
+                {"material": "iron_ore", "weight": 2, "min": 1, "max": 3},
+                {"material": "silver_ore", "weight": 2, "min": 2, "max": 4},
+                {"material": "meteoric_iron", "weight": 1, "min": 1, "max": 1, "req": 6},
             ],
         },
         {
@@ -1686,12 +2070,15 @@ PATCH: dict = {
             "min_legion_level": 5,
             "description": "樹林中充滿了魔法的氣息，似乎有些神秘的生物在其中棲息。",
             "yields": [
-                {"material": "sunherb", "weight": 2, "min": 1, "max": 4},
-                {"material": "duskberry", "weight": 2, "min": 1, "max": 3},
-                {"material": "moss_patch", "weight": 1, "min": 1, "max": 2},
+                {"material": "moss_patch", "weight": 3, "min": 1, "max": 3},
+                {"material": "night_flower", "weight": 2, "min": 1, "max": 1},
+                {"material": "bay_leaf", "weight": 1, "min": 1, "max": 1, "req": 6},
             ],  
         },
     ],
+    # Recipes. Forge upgrades add "base_weapon": one unequipped copy of that
+    # weapon is consumed and passes on part of its quality. Entry weapons have
+    # none, so no line depends on which starter a player picked.
     "recipes": [
         {
             "key": "forge_iron_sword",
@@ -1734,10 +2121,10 @@ PATCH: dict = {
             "key": "forge_golem_staff",
             "name": "魔像法杖",
             "weapon": "golem_staff",
+            "base_weapon": "old_staff",
             "inputs": [
                 {"material": "golem_core", "qty": 2},
                 {"material": "iron_ore", "qty": 5},
-                {"material": "rough_stone", "qty": 5},
             ],
         },
         {
@@ -1779,8 +2166,8 @@ PATCH: dict = {
             "qty": 2,
             "req": 1,
             "inputs": [
+                {"material": "garden_salad", "qty": 1},
                 {"material": "molt_skin", "qty": 1},
-                {"material": "sunherb", "qty": 3},
             ],
         },
         {
@@ -1791,7 +2178,7 @@ PATCH: dict = {
             "qty": 1,
             "req": 1,
             "inputs": [
-                {"material": "rabbit_foot", "qty": 1},
+                {"material": "sunherb", "qty": 2},
                 {"material": "duskberry", "qty": 2},
             ],
         },
@@ -1803,30 +2190,29 @@ PATCH: dict = {
             "qty": 1,
             "req": 0,
             "inputs": [
-                {"material": "duskberry", "qty": 5},
-                {"material": "slime_goo", "qty": 10},
+                {"material": "duskberry", "qty": 1},
+                {"material": "slime_goo", "qty": 2},
             ],
         },
         {
             "key": "forge_flame_lizard_staff",
             "name": "火蜥蜴法杖",
             "weapon": "flame_lizard_staff",
+            "base_weapon": "old_staff",
             "inputs": [
                 {"material": "flame_lizard_core", "qty": 2},
                 {"material": "wolf_fang", "qty": 5},
                 {"material": "rabbit_foot", "qty": 2},
-                {"material": "iron_ore", "qty": 3},
             ],
         },
         {
             "key": "forge_dark_stone_sword",
             "name": "黑石巨劍",
             "weapon": "dark_stone_sword",
+            "base_weapon": "iron_sword",
             "inputs": [
                 {"material": "dark_golem_core", "qty": 2},
-                {"material": "iron_ore", "qty": 5},
                 {"material": "rough_stone", "qty": 5},
-                {"material": "boar_hide", "qty": 1},
             ],
         },
         {
@@ -1847,38 +2233,37 @@ PATCH: dict = {
             "qty": 1,
             "req": 2,
             "inputs": [
+                {"material": "hearty_stew", "qty": 1},
                 {"material": "rabbit_foot", "qty": 1},
-                {"material": "sunherb", "qty": 2},
-                {"material": "cobweb", "qty": 1},
             ],
         },
         {
             "key": "forge_flame_lizard_bow",
             "name": "火蜥弓",
             "weapon": "flame_lizard_bow",
+            "base_weapon": "hunter_bow",
             "inputs": [
                 {"material": "flame_lizard_core", "qty": 2},
-                {"material": "spider_fang", "qty": 4},
+                {"material": "spider_fang", "qty": 2},
                 {"material": "thick_bark", "qty": 4},
                 {"material": "cobweb", "qty": 2},
             ],
         },
         {
             "key": "brew_red_potion",
-            "name": "紅藥水",
+            "name": "紅色藥水",
             "skill": "brew",
             "material": "red_potion",
             "qty": 1,
             "req": 2,
             "inputs": [
-                {"material": "cobweb", "qty": 3},
+                {"material": "healing_potion", "qty": 2},
                 {"material": "raspberry", "qty": 2},
-                {"material": "slime_goo", "qty": 5},
             ],
         },
         {
             "key": "brew_green_potion",
-            "name": "綠藥水",
+            "name": "綠色藥水",
             "skill": "brew",
             "material": "green_potion",
             "qty": 1,
@@ -1893,9 +2278,9 @@ PATCH: dict = {
             "key": "forge_forged_shield",
             "name": "鍛造盾牌",
             "weapon": "forged_shield",
+            "base_weapon": "stone_shield",
             "inputs": [
-                {"material": "iron_ore", "qty": 5},
-                {"material": "golem_core", "qty": 2},
+                {"material": "golem_core", "qty": 1},
                 {"material": "thick_bark", "qty": 3},
             ],
         },
@@ -1903,53 +2288,52 @@ PATCH: dict = {
             "key": "forge_burning_blade",
             "name": "燃燒之刃",
             "weapon": "burning_blade",
+            "base_weapon": "dark_stone_sword",
             "inputs": [
                 {"material": "flame_lizard_core", "qty": 3},
-                {"material": "dark_golem_core", "qty": 2},
-                {"material": "iron_ore", "qty": 5},
-                {"material": "rough_stone", "qty": 5},
             ],
         },
         {
             "key": "forge_spider_fang_blade",
             "name": "蜘蛛牙",
             "weapon": "spider_fang_blade",
+            "base_weapon": "dark_stone_sword",
             "inputs": [
                 {"material": "spider_fang", "qty": 4},
                 {"material": "poison_gland", "qty": 2},
-                {"material": "iron_ore", "qty": 5},
-                {"material": "dark_golem_core", "qty": 3},
+                {"material": "dark_golem_core", "qty": 1},
             ],
         },
         {
             "key": "forge_spider_web_bow",
             "name": "蛛網弓",
             "weapon": "spider_web_bow",
+            "base_weapon": "hunter_bow",
             "inputs": [
                 {"material": "spider_fang", "qty": 4},
                 {"material": "cobweb", "qty": 5},
                 {"material": "poison_gland", "qty": 3},
-                {"material": "iron_ore", "qty": 5},
             ],
         },
         {
             "key": "forge_dark_golem_shield",
             "name": "黑石像盾",
             "weapon": "dark_golem_shield",
+            "base_weapon": "stone_shield",
             "inputs": [
                 {"material": "dark_golem_core", "qty": 3},
-                {"material": "golem_core", "qty": 5},
+                {"material": "golem_core", "qty": 4},
                 {"material": "rough_stone", "qty": 10},
-                {"material": "iron_ore", "qty": 5},
             ],
         },
         {
             "key": "forge_ancient_golem_staff",
             "name": "古代魔像法杖",
             "weapon": "ancient_golem_staff",
+            "base_weapon": "golem_staff",
             "inputs": [
                 {"material": "ancient_golem_core", "qty": 3},
-                {"material": "golem_core", "qty": 5},
+                {"material": "golem_core", "qty": 3},
                 {"material": "silver_ore", "qty": 5},
                 {"material": "cobweb", "qty": 15},
             ],
@@ -1958,10 +2342,11 @@ PATCH: dict = {
             "key": "forge_spider_blade",
             "name": "蜘蛛鐮刀",
             "weapon": "spider_blade",
+            "base_weapon": "fang_dagger",
             "inputs": [
-                {"material": "spider_fang", "qty": 5},
                 {"material": "spider_scythe", "qty": 3},
                 {"material": "spider_silk", "qty": 3},
+                {"material": "spider_fang", "qty": 5},
                 {"material": "silver_ore", "qty": 10},
             ],
         },
@@ -1969,22 +2354,24 @@ PATCH: dict = {
             "key": "forge_eye_of_the_spider",
             "name": "蜘蛛之眼",
             "weapon": "eye_of_the_spider",
+            "base_weapon": "blessed_gloves",
             "inputs": [
                 {"material": "spider_eye", "qty": 4},
                 {"material": "spider_silk", "qty": 5},
                 {"material": "poison_gland", "qty": 4},
-                {"material": "green_potion", "qty": 10},
+                {"material": "green_potion", "qty": 5},
             ],            
         },
         {
             "key": "forge_spider_staff",
             "name": "蜘蛛法杖",
             "weapon": "spider_staff",
+            "base_weapon": "flame_lizard_staff",
             "inputs": [
                 {"material": "spider_egg", "qty": 2},
                 {"material": "spider_silk", "qty": 3},
                 {"material": "poison_gland", "qty": 2},
-                {"material": "silver_ore", "qty": 12},
+                {"material": "silver_ore", "qty": 10},
             ],
         },
         {
@@ -1995,9 +2382,132 @@ PATCH: dict = {
             "qty": 1,
             "req": 2,
             "inputs": [
-                {"material": "lizard_tail", "qty": 4},
-                {"material": "molt_skin", "qty": 2},
-                {"material": "cobweb", "qty": 8},
+                {"material": "lizard_tail", "qty": 2},
+                {"material": "molt_skin", "qty": 1},
+                {"material": "cobweb", "qty": 3},
+            ],
+        },
+        {
+            "key": "cook_garden_salad",
+            "name": "野菜沙拉",
+            "skill": "cook",
+            "material": "garden_salad",
+            "qty": 1,
+            "req": 0,
+            "inputs": [
+                {"material": "sunherb", "qty": 3},
+            ],
+        },
+        {
+            "key": "cook_roast_rabbit",
+            "name": "烤兔腿",
+            "skill": "cook",
+            "material": "roast_rabbit",
+            "qty": 1,
+            "req": 3,
+            "inputs": [
+                {"material": "rabbit_foot", "qty": 1},
+                {"material": "rock_salt", "qty": 2},
+                {"material": "sunherb", "qty": 2},
+            ],
+        },
+        {
+            "key": "cook_raspberry_pie",
+            "name": "樹莓派",
+            "skill": "cook",
+            "material": "raspberry_pie",
+            "qty": 1,
+            "req": 4,
+            "inputs": [
+                {"material": "raspberry", "qty": 3},
+                {"material": "rock_salt", "qty": 1},
+            ],
+        },
+        {
+            "key": "cook_mint_spring_roll",
+            "name": "薄荷春捲",
+            "skill": "cook",
+            "material": "mint_spring_roll",
+            "qty": 1,
+            "req": 5,
+            "inputs": [
+                {"material": "spring_roll", "qty": 2},
+                {"material": "mint", "qty": 2},
+                {"material": "night_flower", "qty": 1},
+            ],
+        },
+        {
+            "key": "cook_herb_risotto",
+            "name": "香草燉飯",
+            "skill": "cook",
+            "material": "herb_risotto",
+            "qty": 1,
+            "req": 6,
+            "inputs": [
+                {"material": "roast_rabbit", "qty": 1},
+                {"material": "tail_soup", "qty": 1},
+                {"material": "bay_leaf", "qty": 1},
+                {"material": "night_flower", "qty": 1},
+            ],
+        },
+        {
+            "key": "brew_mint_potion",
+            "name": "薄荷藥水",
+            "skill": "brew",
+            "material": "mint_potion",
+            "qty": 1,
+            "req": 3,
+            "inputs": [
+                {"material": "bitter_tonic", "qty": 1},
+                {"material": "mint", "qty": 2},
+            ],
+        },
+        {
+            "key": "brew_fireproof_potion",
+            "name": "抗火藥水",
+            "skill": "brew",
+            "material": "fireproof_potion",
+            "qty": 1,
+            "req": 4,
+            "inputs": [
+                {"material": "sulfur", "qty": 2},
+                {"material": "mint", "qty": 1},
+            ],
+        },
+        {
+            "key": "brew_antitoxin_potion",
+            "name": "抗毒藥水",
+            "skill": "brew",
+            "material": "antitoxin_potion",
+            "qty": 1,
+            "req": 5,
+            "inputs": [
+                {"material": "green_potion", "qty": 2},
+                {"material": "night_flower", "qty": 1},
+            ],
+        },
+        {
+            "key": "brew_special_tonic",
+            "name": "特效藥",
+            "skill": "brew",
+            "material": "special_tonic",
+            "qty": 1,
+            "req": 6,
+            "inputs": [
+                {"material": "red_potion", "qty": 1},
+                {"material": "mint_potion", "qty": 1},
+                {"material": "meteoric_iron", "qty": 1},
+                {"material": "night_flower", "qty": 1},
+            ],
+        },
+        {
+            "key": "forge_bone_bow",
+            "name": "骸骨長弓",
+            "weapon": "bone_bow",
+            "base_weapon": "hunter_bow",
+            "inputs": [
+                {"material": "old_bone", "qty": 15},
+                {"material": "burial_cloth", "qty": 5},
             ],
         },
     ],
@@ -2013,9 +2523,9 @@ PATCH: dict = {
         {"level": 5, "material": "dark_golem_core", "base_qty": 5},
         {"level": 5, "material": "poison_gland", "base_qty": 6},
         {"level": 5, "material": "cobweb", "base_qty": 20},
-        # {"level": 6, "material": "silver_ore", "base_qty": 10},
-        # {"level": 6, "material": "spider_silk", "base_qty": 10},
-        # {"level": 6, "material": "ancient_golem_core", "base_qty": 10},
+        {"level": 6, "material": "silver_ore", "base_qty": 20},
+        {"level": 6, "material": "spider_silk", "base_qty": 5},
+        {"level": 6, "material": "dark_golem_core", "base_qty": 5},
     ],
     # Daily supply (once/day button on /legion). Grouped by contribution
     # threshold like upgrade_costs are by level: a player receives EVERY entry

@@ -147,13 +147,15 @@ STARTER_WEAPONS: tuple[str, ...] = ("rusty_sword", "vine_bow", "old_staff")
 # left, leaving the overflow in the donor's bag. Well under the int column max.
 MAX_ITEM_STACK = 999_999
 
-# Gathering (AFK). Payouts computed at stop: materials per 20-min chunk,
-# gather mastery +1 per full hour, both capped by the "bag" -- the max counted
-# hours, which is gather mastery's whole job. Legion level only unlocks sites.
+# Gathering (AFK). Payouts computed at stop: one yield roll and
+# GATHER_MASTERY_PER_CHUNK mastery per 20-min chunk, capped by the "bag" (max
+# counted hours, grown by gather mastery). Legion level unlocks sites; gather
+# mastery unlocks the rarer yields inside them.
 GATHER_CHUNK_MINUTES = 20
 GATHER_BAG_BASE_HOURS = 4
 GATHER_BAG_HOURS_PER_LEVEL = 2
-GATHER_MASTERY_MAX_PER_AFK = 24  # pts cap per session (= 24 counted hours)
+GATHER_BAG_MAX_HOURS = 24  # hard ceiling on counted hours per session
+GATHER_MASTERY_PER_CHUNK = 1
 
 # Craft mutation: each skill on a forged weapon rolls its own effectiveness %.
 # The item's quality tier is derived from the AVERAGE of its mutations.
@@ -162,6 +164,48 @@ MUTATION_MIN = 60
 MUTATION_MAX = 150
 MUTATION_LEGION_SHIFT = 0.5
 MUTATION_LEGION_SHIFT_CAP = 40
+
+# Forge upgrades: a recipe may consume an earlier weapon. The new weapon's rolls
+# all gain (old average - 100) / DIVISOR, never negative, up to MAX.
+FORGE_CARRY_DIVISOR = 4
+FORGE_CARRY_MAX = 10
+
+# Reinforcement (+1..+10, main-hand weapons only): each try spends shards; a
+# failed try loses the shards, never the weapon or its level.
+# (success %, shards per try) for reaching +1, +2, ... Costs are Fibonacci x 9.
+REINFORCE_SHARD_KEY = "magic_shard"
+REINFORCE_STEPS = (
+    (100, 45),
+    (90, 72),
+    (70, 117),
+    (50, 189),
+    (25, 306),
+    (7, 495),
+    (3, 801),
+    (1, 1296),
+    (1, 2097),
+    (1, 3393),
+)
+REINFORCE_MAX = len(REINFORCE_STEPS)
+REINFORCE_BATCH = 10  # the xN button: stops at the first success
+# Raw stats gained at each level by weapon category; the pattern repeats.
+REINFORCE_STATS: dict[str, tuple[dict[str, int], ...]] = {
+    "sword": ({"atk": 1},),
+    "bow": ({"speed": 1}, {"atk": 1}, {"speed": 1}, {"atk": 1}, {"speed": 1}),
+    "staff": ({"hp": 10}, {"atk": 1}, {"hp": 10}, {"atk": 1}, {"atk": 1}),
+    "shield": (
+        {"def": 1, "hp": 5},
+        {"def": 1},
+        {"def": 1, "hp": 5},
+        {"def": 1},
+        {"def": 1, "hp": 10},
+    ),
+}
+
+# Shard income, rolled apart from the normal loot so it never crowds it out.
+# (min, max) per WIN by the ground's danger; higher dangers use the last row.
+SHARD_DROPS_BY_DANGER = {1: (10, 10), 2: (10, 15), 3: (10, 20), 4: (20, 30), 5: (20, 40)}
+SHARD_GATHER_PER_CHUNK = (2, 5)  # per 20-min chunk, any site
 
 # Dismantle salvage: from the weapon's flattened crafting cost (1a + 2b ->
 # [a, b, b]), each success returns ONE random mat, then re-rolls -- so the
@@ -196,7 +240,14 @@ CONTRI_DAILY_FIRST_RUN = 5  # first dungeon fight of the (UTC) day
 # HP per minute = base + get_regen_rate(own legion level).
 BASE_REGEN_PER_MINUTE = 1
 
-CRAFT_MASTERY_PTS = 1  # cook/brew mastery pts per successful craft
+# Cook/brew mastery per craft: BASE + PER_REQ * the recipe's mastery level, so
+# every level takes ~30 crafts of the best recipe unlocked.
+CRAFT_MASTERY_PTS_BASE = 2
+CRAFT_MASTERY_PTS_PER_REQ = 2
+CRAFT_BATCH_STEP = 5  # the middle craft button (x1 / x5 / max)
+CRAFT_BATCH_MAX = 50  # most cook/brew crafts per press
+# A potion healing at least this much reads as a FULL heal in the UI.
+FULL_HEAL_VALUE = 9999
 
 # Craft mastery perk: each cook/brew level adds this chance for a craft to
 # produce DOUBLE output. At the hard cap (7) that's 35%.
@@ -299,6 +350,13 @@ RESIST_KEYS = {
     StatBonusType.FIRE_RES: "fire",
     StatBonusType.COLD_RES: "cold",
 }
+# Timed-buff slots: ONE active buff per slot (a new one replaces the old).
+# Food fills the combat slot, resistance potions the resist slot; the regen
+# food buff lives in its own Player columns and is a third slot.
+COMBAT_FOOD_STATS = frozenset(
+    {StatBonusType.ATK, StatBonusType.DEF, StatBonusType.SPEED, StatBonusType.TAUNT}
+)
+BUFF_SLOTS = (COMBAT_FOOD_STATS, frozenset(RESIST_KEYS))
 # DoT label -> resist key: burn DoTs are FIRE, freeze DoTs are COLD.
 DOT_RESIST_KEYS = {
     "bleed": "bleed",
@@ -370,3 +428,4 @@ class WeaponQuality(StrEnum):
     MASTERWORK = "masterwork"
     UNIQUE = "unique"
     LEGENDARY = "legendary"
+    MYTHIC = "mythic"

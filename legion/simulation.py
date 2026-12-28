@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from maki.cogs.legion.calculator import (
+    reinforce_stats,
     CombatantStats,
     eval_formula,
     get_def_bonus,
@@ -319,6 +320,19 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
                 label = RESIST_KEYS[bonus.stat_bonus_type]
                 resists[label] = resists.get(label, 0) + value
 
+        # Reinforcement: raw stats, outside the skills and their rolls.
+        for stat, value in reinforce_stats(
+            pw.weapon.category.key, pw.reinforce
+        ).items():
+            if stat == "hp":
+                max_hp += value
+            elif stat == "atk":
+                atk += value
+            elif stat == "def":
+                def_ += value
+            elif stat == "speed":
+                speed += value
+
     # Weapon-category mastery bonuses: applied ONCE per equipped category (a
     # dual-wield of the same type doesn't double them), for every unlock at or
     # below that category's mastery level.
@@ -341,7 +355,8 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
                 label = RESIST_KEYS[StatBonusType(stype)]
                 resists[label] = resists.get(label, 0) + val
 
-    # Timed food stat-buffs (atk/def/speed/taunt) still within their window.
+    # Timed buffs still within their window: combat food (atk/def/speed/taunt)
+    # and resistance potions.
     now_epoch = time.time()
     for stype, buff in (player.stat_buffs or {}).items():
         if not isinstance(buff, dict) or buff.get("until", 0) <= now_epoch:
@@ -355,6 +370,9 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
             speed += val
         elif stype == StatBonusType.TAUNT:
             taunt += val
+        elif stype in RESIST_KEYS:  # StrEnum hashes as its value
+            label = RESIST_KEYS[StatBonusType(stype)]
+            resists[label] = resists.get(label, 0) + val
 
     return PlayerState(
         name=player.username,

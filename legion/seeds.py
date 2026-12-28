@@ -16,8 +16,11 @@ import re
 from tortoise.transactions import in_transaction
 
 from maki.cogs.legion.constants import (
+    COMBAT_FOOD_STATS,
     CONTENT_STATUS_ALIASES,
+    MASTERY_HARD_CAP,
     MAX_ENCOUNTER_MOBS,
+    RESIST_KEYS,
     STARTER_WEAPONS,
     ContentStatus,
     EffectType,
@@ -153,6 +156,17 @@ def validate_patch(patch: dict | None = None) -> list[str]:
             )
         if kind == "potion" and not m.get("stat_bonus_value"):
             errors.append(f"materials '{m.get('key')}': potion needs stat_bonus_value")
+        # A consumable whose stat its kind can't apply would be eaten for nothing.
+        stat = m.get("stat_bonus_type")
+        if kind == "food" and stat not in {"hp", "regen", *COMBAT_FOOD_STATS}:
+            errors.append(f"materials '{m.get('key')}': food can't grant '{stat}'")
+        if kind == "potion" and stat not in {"hp", *RESIST_KEYS}:
+            errors.append(f"materials '{m.get('key')}': potion can't grant '{stat}'")
+        if kind == "potion" and stat in RESIST_KEYS and not m.get("duration"):
+            errors.append(
+                f"materials '{m.get('key')}': resistance potion needs duration "
+                "(minutes)"
+            )
     # Actives get both namespaces; passives are player-only, so a passive
     # formula referencing {target.*} fails right here at review time.
     _dummy_actor = CombatantStats(
@@ -244,6 +258,14 @@ def validate_patch(patch: dict | None = None) -> list[str]:
             errors.append(f"sites '{s.get('key')}': skill must be a gather skill")
         for y in s.get("yields", []):
             check("sites", s["key"], "yield material", y.get("material", ""), materials)
+            req = y.get("req", 0)
+            if not isinstance(req, int) or not 0 <= req <= MASTERY_HARD_CAP:
+                errors.append(f"sites '{s['key']}': bad yield req {req!r}")
+        if not any(y.get("req", 0) == 0 for y in s.get("yields", [])):
+            errors.append(f"sites '{s.get('key')}': needs a yield with no req")
+        empty = s.get("empty_weight", 0)
+        if not isinstance(empty, int) or empty < 0:
+            errors.append(f"sites '{s.get('key')}': bad empty_weight {empty!r}")
 
     for r in p.get("recipes", []):
         has_weapon, has_material = "weapon" in r, "material" in r
@@ -255,6 +277,10 @@ def validate_patch(patch: dict | None = None) -> list[str]:
             check("recipes", r["key"], "result weapon", r["weapon"], weapons)
         if has_material:
             check("recipes", r["key"], "result material", r["material"], materials)
+        if "base_weapon" in r:
+            check("recipes", r["key"], "base weapon", r["base_weapon"], weapons)
+            if not has_weapon or r.get("skill"):
+                errors.append(f"recipes '{r['key']}': base_weapon is forge-only")
         if r.get("skill") and r["skill"] not in craft_skills:
             errors.append(
                 f"recipes '{r.get('key')}': skill must be cook/brew (or absent for forge)"
@@ -557,6 +583,7 @@ async def _load_sections(p: dict) -> int:
                 "name": s["name"],
                 "skill": s["skill"],
                 "min_legion_level": s.get("min_legion_level", 1),
+                "empty_weight": s.get("empty_weight", 0),
                 "description": s.get("description"),
                 "status": _status_of(s),
             },
@@ -574,6 +601,7 @@ async def _load_sections(p: dict) -> int:
                         "weight": y.get("weight", 1),
                         "min_qty": y.get("min", 1),
                         "max_qty": y.get("max", 1),
+                        "mastery_level_required": y.get("req", 0),
                     },
                 )
                 for y in s.get("yields", [])
@@ -589,6 +617,9 @@ async def _load_sections(p: dict) -> int:
                 "skill": r.get("skill"),
                 "mastery_level_required": r.get("req", 0),
                 "result_weapon_id": weapons[r["weapon"]].id if "weapon" in r else None,
+                "base_weapon_id": (
+                    weapons[r["base_weapon"]].id if "base_weapon" in r else None
+                ),
                 "result_material_id": (
                     materials[r["material"]].id if "material" in r else None
                 ),

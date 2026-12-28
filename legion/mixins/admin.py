@@ -87,7 +87,7 @@ class AdminMixin(LegionCogBase):
         embed.add_field(
             name=f"{prefix}admin freeze [on|off]",
             value="Maintenance freeze: blocks **all** commands — the graceful "
-            "lead-in to a force patch. Bare toggles; clears on restart.",
+            "lead-in to a force patch. Bare toggles; persists across restarts.",
             inline=False,
         )
         embed.add_field(

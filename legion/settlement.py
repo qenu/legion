@@ -8,7 +8,11 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from maki.cogs.legion.calculator import MasteryGrant, roll_drops
+from maki.cogs.legion.calculator import (
+    MasteryGrant,
+    roll_drops,
+    roll_win_shards,
+)
 from maki.cogs.legion.constants import (
     CONTRI_DAILY_FIRST_RUN,
     ContentStatus,
@@ -160,6 +164,8 @@ class SettlementService:
         for d in drops:
             drops_by_mob.setdefault(d.mob_id, []).append(d)
         materials = {d.material_id: d.material for d in drops}
+        shard = await self.inventory.shard() if won else None
+        danger = (await instance.ground).danger if shard and instance.ground_id else 1
 
         for result in results:
             player = result.player
@@ -207,6 +213,11 @@ class SettlementService:
                     material = materials[material_id]
                     await self.inventory.add_material(player, material, qty)
                     line.drops.append((material, qty))
+
+            if shard is not None and not outsider:
+                qty = roll_win_shards(danger, rng)
+                await self.inventory.add_material(player, shard, qty)
+                line.drops.append((shard, qty))
 
             if result.final_hp is not None:
                 # Effective max IS the real max now; the snapshot max is the

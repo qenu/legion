@@ -6,7 +6,11 @@ from discord import app_commands
 from loguru import logger as log
 
 from maki.cogs.legion import render, strings
-from maki.cogs.legion.calculator import gather_payout_chunks, roll_drops
+from maki.cogs.legion.calculator import (
+    gather_payout_chunks,
+    roll_drops,
+    roll_gather_shards,
+)
 from maki.cogs.legion.constants import ContentStatus
 from maki.cogs.legion.mixins.base import LegionCogBase
 from maki.cogs.legion.model.model import LifeSkillMastery, Player, SiteYield
@@ -26,12 +30,15 @@ class GatherMixin(LegionCogBase):
             return
         activity = await self.activities.active_for(player)
         if activity is not None:
-            possible = [
-                y.material.name
-                for y in await SiteYield.filter(site=activity.site).prefetch_related(
-                    "material"
-                )
-            ]
+            mastery = await LifeSkillMastery.get_or_none(
+                player=player, skill=activity.skill
+            )
+            possible = render.yield_names(
+                await SiteYield.filter(
+                    site=activity.site, material__status=ContentStatus.ENABLED
+                ).prefetch_related("material"),
+                mastery.level if mastery else 0,
+            )
             busy_view = GatherBusyView(self, interaction.user.id, player)
             await self._edit_tracked(
                 interaction,
@@ -47,12 +54,21 @@ class GatherMixin(LegionCogBase):
         # expeditions, which are the guild's activity with an outsider tax).
         own_level = (await player.legion).level if player.legion_id else 0
         sites = await self.activities.unlocked_sites(own_level)
-        yields_by_site: dict[int, list[str]] = {}
+        levels = {
+            m.skill: m.level for m in await LifeSkillMastery.filter(player=player)
+        }
+        rows_by_site: dict[int, list[SiteYield]] = {}
         for y in await SiteYield.filter(
             site_id__in=[s.id for s in sites],
             material__status=ContentStatus.ENABLED,
         ).prefetch_related("material"):
-            yields_by_site.setdefault(y.site_id, []).append(y.material.name)
+            rows_by_site.setdefault(y.site_id, []).append(y)
+        yields_by_site = {
+            s.id: render.yield_names(
+                rows_by_site.get(s.id, []), levels.get(s.skill, 0)
+            )
+            for s in sites
+        }
         idle_view = GatherIdleView(self, interaction.user.id, player, sites)
         await self._edit_tracked(
             interaction,
@@ -108,14 +124,23 @@ class GatherMixin(LegionCogBase):
         chunks, pts = gather_payout_chunks(elapsed, level)
 
         yields = await SiteYield.filter(
-            site=activity.site, material__status=ContentStatus.ENABLED
+            site=activity.site,
+            material__status=ContentStatus.ENABLED,
+            mastery_level_required__lte=level,
         ).prefetch_related("material")
         materials = {y.material_id: y.material for y in yields}
-        rolled = roll_drops(yields, chunks)
+        rolled = roll_drops(
+            yields, chunks, empty_weight=activity.site.empty_weight
+        )
         loot_parts = []
         for material_id, qty in rolled.items():
             await self.inventory.add_material(player, materials[material_id], qty)
             loot_parts.append(f"{materials[material_id].name}×{qty:,}")
+        shard = await self.inventory.shard()
+        if shard is not None and chunks > 0:
+            qty = roll_gather_shards(chunks)
+            await self.inventory.add_material(player, shard, qty)
+            loot_parts.append(f"{shard.name}×{qty:,}")
         if pts:
             await self.masteries.grant_life(player, activity.skill, pts)
 

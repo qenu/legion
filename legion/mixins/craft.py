@@ -10,9 +10,13 @@ from discord import app_commands
 from loguru import logger as log
 
 from maki.cogs.legion import render, strings
-from maki.cogs.legion.calculator import craft_double_chance, roll_mutations
+from maki.cogs.legion.calculator import (
+    craft_double_chance,
+    craft_mastery_pts,
+    mutation_average,
+)
 from maki.cogs.legion.constants import (
-    CRAFT_MASTERY_PTS,
+    CRAFT_BATCH_MAX,
     ContentStatus,
     MUTATION_MAX,
     MUTATION_MIN,
@@ -58,7 +62,11 @@ class CraftMixin(LegionCogBase):
             m.skill: m.level for m in await LifeSkillMastery.filter(player=player)
         }
         groups: dict[str, list] = {"forge": [], "cook": [], "brew": []}
-        for recipe in await Recipe.filter(status=ContentStatus.ENABLED):
+        for recipe in (
+            await Recipe.filter(status=ContentStatus.ENABLED)
+            .order_by("mastery_level_required", "id")
+            .prefetch_related("base_weapon")
+        ):
             if recipe.skill is None:
                 groups["forge"].append((recipe, True))
             else:
@@ -89,11 +97,16 @@ class CraftMixin(LegionCogBase):
     ) -> None:
         groups, _ = await self._craft_groups(player)
         # Forge select is filtered to recipes the player holds at least one of
-        # the required materials for; the embed still lists them all.
+        # the required materials (or the consumed weapon) for; the embed still lists them all.
         owned = set(
             await PlayerMaterial.filter(player=player, quantity__gt=0).values_list(
                 "material_id", flat=True
             )
+        )
+        owned_weapons = set(
+            await PlayerWeapon.filter(
+                player=player, equipped_slot__isnull=True
+            ).values_list("weapon_id", flat=True)
         )
         entries = []
         craftable = []
@@ -105,8 +118,13 @@ class CraftMixin(LegionCogBase):
                 strings.CRAFT_MAT_DETAIL.format(name=i.material.name, count=i.quantity)
                 for i in inputs
             )
+            if recipe.base_weapon is not None:
+                base_text = strings.CRAFT_BASE_TEXT.format(name=recipe.base_weapon.name)
+                text = f"{base_text}, {text}" if text else base_text
             entries.append((recipe, unlocked, text))
-            has_material = any(i.material_id in owned for i in inputs)
+            has_material = recipe.base_weapon_id in owned_weapons or any(
+                i.material_id in owned for i in inputs
+            )
             if unlocked and (surface != "forge" or has_material):
                 craftable.append(recipe)
         embeds = render.craft_surface_embed(surface, entries, self.bot.color)
@@ -125,17 +143,17 @@ class CraftMixin(LegionCogBase):
         )
 
     async def _recipe_costs(self, recipe: Recipe, player: Player):
-        """``([(material, need, have)], affordable)`` for a recipe."""
+        """``([(material, need, have)], times)`` for a recipe: ``times`` is how
+        many crafts the bag covers (0 = unaffordable, CRAFT_BATCH_MAX at most)."""
         inputs = []
-        affordable = True
+        times = CRAFT_BATCH_MAX
         for rm in await RecipeMaterial.filter(recipe=recipe).prefetch_related(
             "material"
         ):
             have = await self.inventory.quantity(player, rm.material)
             inputs.append((rm.material, rm.quantity, have))
-            if have < rm.quantity:
-                affordable = False
-        return inputs, affordable
+            times = min(times, have // max(1, rm.quantity))
+        return inputs, times
 
     async def _recipe_mastery_ok(self, recipe: Recipe, player: Player) -> bool:
         if recipe.skill is None:
@@ -153,14 +171,23 @@ class CraftMixin(LegionCogBase):
         """Craft layer 3: the recipe in full -- result stats (base values;
         mutations roll at craft time), inputs have/need, Craft + Return."""
         recipe = await Recipe.get_or_none(id=recipe_id).prefetch_related(
-            "result_weapon__category", "result_material"
+            "result_weapon__category", "result_material", "base_weapon"
         )
         if recipe is None:
             await self._notify(interaction, strings.CRAFT_NO_SUCH_RECIPE)
             return
         surface = recipe.skill.value if recipe.skill else "forge"
-        inputs, affordable = await self._recipe_costs(recipe, player)
-        craftable = affordable and await self._recipe_mastery_ok(recipe, player)
+        inputs, times = await self._recipe_costs(recipe, player)
+        if not await self._recipe_mastery_ok(recipe, player):
+            times = 0
+        if recipe.skill is None:
+            times = min(times, 1)  # every forged weapon rolls on its own
+        bases: list[PlayerWeapon] | None = None  # None = no weapon consumed
+        if recipe.base_weapon_id is not None:
+            bases = await self.inventory.base_candidates(player, recipe)
+            bases.sort(key=lambda w: mutation_average(w.mutations), reverse=True)
+            if not bases:
+                times = 0
 
         if recipe.result_weapon is not None:
             actives = (
@@ -191,6 +218,7 @@ class CraftMixin(LegionCogBase):
                 passives=passives,
                 weapon_mastery=mastery.level if mastery else 0,
                 mutation_range=(MUTATION_MIN, MUTATION_MAX),
+                base=(recipe.base_weapon, len(bases)) if bases is not None else None,
             )
         else:
             embed = render.recipe_detail_embed(
@@ -201,12 +229,23 @@ class CraftMixin(LegionCogBase):
             content=note,
             embed=embed,
             view=RecipeDetailView(
-                self, interaction.user.id, player, surface, recipe.id, craftable
+                self,
+                interaction.user.id,
+                player,
+                surface,
+                recipe.id,
+                times,
+                bases=bases,
             ),
         )
 
     async def confirm_craft(
-        self, interaction: discord.Interaction, player: Player, recipe_id: int
+        self,
+        interaction: discord.Interaction,
+        player: Player,
+        recipe_id: int,
+        count: int = 1,
+        base_id: int | None = None,
     ) -> None:
         """The ephemeral are-you-sure predicate before crafting."""
         recipe = await Recipe.get_or_none(id=recipe_id).prefetch_related(
@@ -220,14 +259,40 @@ class CraftMixin(LegionCogBase):
             if recipe.result_weapon
             else recipe.result_material.name if recipe.result_material else recipe.name
         )
-        confirm = CraftConfirmView(self, interaction.user.id, player, recipe_id)
-        await interaction.response.send_message(
-            strings.CRAFT_CONFIRM.format(item=item), view=confirm, ephemeral=True
+        confirm = CraftConfirmView(
+            self, interaction.user.id, player, recipe_id, count, base_id
         )
+        if recipe.base_weapon_id is not None:
+            # Destructive: name the exact weapon that is about to be spent.
+            base = await PlayerWeapon.get_or_none(
+                id=base_id or 0, player=player, equipped_slot__isnull=True
+            ).prefetch_related("weapon")
+            if base is None or base.weapon_id != recipe.base_weapon_id:
+                await self._notify(interaction, strings.CRAFT_BASE_MISSING)
+                return
+            text = strings.CRAFT_CONFIRM_BASE.format(
+                item=item,
+                base=render.weapon_display(base),
+                pct=mutation_average(base.mutations),
+            )
+            if base.reinforce:
+                text += "\n" + strings.REINFORCE_LOST_WARNING.format(
+                    level=base.reinforce
+                )
+        elif count == 1:
+            text = strings.CRAFT_CONFIRM.format(item=item)
+        else:
+            text = strings.CRAFT_CONFIRM_BATCH.format(item=item, count=count)
+        await interaction.response.send_message(text, view=confirm, ephemeral=True)
         confirm.message = await interaction.original_response()
 
     async def do_craft(
-        self, interaction: discord.Interaction, player: Player, recipe_id: int
+        self,
+        interaction: discord.Interaction,
+        player: Player,
+        recipe_id: int,
+        count: int = 1,
+        base_id: int | None = None,
     ) -> None:
         """Perform the craft on the ephemeral confirm message: validate,
         consume, then the crafting animation -- the dot count quietly
@@ -257,18 +322,13 @@ class CraftMixin(LegionCogBase):
                 view=None,
             )
             return
+        count = max(1, min(count, CRAFT_BATCH_MAX))
+        if recipe.skill is None:
+            count = 1
         costs = {
-            rm.material_id: rm.quantity
+            rm.material_id: rm.quantity * count
             for rm in await RecipeMaterial.filter(recipe=recipe)
         }
-        if not await self.inventory.consume(player, costs):
-            await self._edit_tracked(
-                interaction,
-                content=strings.CRAFT_SHORT_MATS.format(recipe=recipe.name),
-                view=None,
-            )
-            return
-
         if recipe.result_weapon is not None:
             legion_level = 0
             if player.legion_id:
@@ -285,13 +345,30 @@ class CraftMixin(LegionCogBase):
                     )
                 ),
             ]
-            mutations = roll_mutations(skill_ids, legion_level)
-            pw = await self.inventory.grant_weapon(
-                player, recipe.result_weapon, mutations=mutations
+            pw, missing = await self.inventory.forge(
+                player, recipe, costs, skill_ids, legion_level, base_id
             )
+            if pw is None:
+                await self._edit_tracked(
+                    interaction,
+                    content=(
+                        strings.CRAFT_BASE_MISSING
+                        if missing == "base"
+                        else strings.CRAFT_SHORT_MATS.format(recipe=recipe.name)
+                    ),
+                    view=None,
+                )
+                return
             item = recipe.result_weapon.name
             dots = strings.QUALITY_DOTS.get(pw.quality.value, 3)
         else:
+            if not await self.inventory.consume(player, costs):
+                await self._edit_tracked(
+                    interaction,
+                    content=strings.CRAFT_SHORT_MATS.format(recipe=recipe.name),
+                    view=None,
+                )
+                return
             pw = None
             item = (
                 recipe.result_material.name if recipe.result_material else recipe.name
@@ -347,28 +424,37 @@ class CraftMixin(LegionCogBase):
             result_view.message = message
         else:
             if recipe.result_material is not None:
-                qty = recipe.result_qty
-                template = strings.CRAFT_MADE
+                doubles = 0
                 if recipe.skill is not None:
                     # Craft mastery perk: each cook/brew level adds a chance
-                    # for the batch to come out DOUBLED.
+                    # to come out DOUBLED, rolled separately for every craft.
                     mastery = await LifeSkillMastery.get_or_none(
                         player=player, skill=recipe.skill
                     )
                     level = mastery.level if mastery else 0
-                    if random.random() < craft_double_chance(level):
-                        qty *= 2
-                        template = strings.CRAFT_MADE_DOUBLE
+                    chance = craft_double_chance(level)
+                    doubles = sum(random.random() < chance for _ in range(count))
+                qty = recipe.result_qty * (count + doubles)
+                if not doubles:
+                    template = strings.CRAFT_MADE
+                elif count == 1:
+                    template = strings.CRAFT_MADE_DOUBLE
+                else:
+                    template = strings.CRAFT_MADE_BATCH_DOUBLE
                 await self.inventory.add_material(
                     player, recipe.result_material, qty
                 )
                 if recipe.skill is not None:
                     await self.masteries.grant_life(
-                        player, recipe.skill, CRAFT_MASTERY_PTS
+                        player,
+                        recipe.skill,
+                        craft_mastery_pts(recipe.mastery_level_required) * count,
                     )
                 await message.edit(
                     content=template.format(
-                        qty=qty, material=recipe.result_material.name
+                        qty=qty,
+                        material=recipe.result_material.name,
+                        doubles=doubles,
                     )
                 )
             else:
