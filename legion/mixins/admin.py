@@ -28,7 +28,7 @@ from maki.cogs.legion.model.model import (
     WeaponActiveSkill,
     WeaponPassiveSkill,
 )
-from maki.cogs.legion.constants import LifeSkillType
+from maki.cogs.legion.constants import ADMIN_MATERIAL_MAX, LifeSkillType
 from maki.cogs.legion.seeds import (
     apply_patch,
     content_hash,
@@ -68,7 +68,8 @@ class AdminMixin(LegionCogBase):
         embed.add_field(
             name=f"{prefix}admin give <user|guild> <item> [qty]",
             value="Grant an item (by key or name). A **user** fills their bag; "
-            "a **guild** fills the legion stockpile (materials only). `qty` ≤ 100.",
+            "a **guild** fills the legion stockpile (materials only). "
+            f"`qty` ≤ {ADMIN_MATERIAL_MAX:,}; for weapons (≤ 100) it is the mutation roll level.",
             inline=False,
         )
         embed.add_field(
@@ -171,8 +172,8 @@ class AdminMixin(LegionCogBase):
         qty: int = 1,
     ) -> None:
         """Give an item to a player's bag (user) or a legion stockpile (guild)."""
-        qty = max(1, min(qty, 100))
         material, weapon = await self._resolve_item(item)
+        qty = max(1, min(qty, 100 if material is None else ADMIN_MATERIAL_MAX))
         if isinstance(target, discord.Guild):
             legion = await self.legions.get(target.id)
             if legion is None:
@@ -183,7 +184,7 @@ class AdminMixin(LegionCogBase):
                 return
             total = await self.legions.stock_add(legion, material, qty)
             await ctx.send(
-                f"✅ {legion.name} stockpile +{material.name}×{qty} (now {total:,})"
+                f"✅ {legion.name} stockpile +{material.name}×{qty:,} (now {total:,})"
             )
             return
         player = await self.players.get(target.id)
@@ -192,7 +193,7 @@ class AdminMixin(LegionCogBase):
             return
         if material is not None:
             await self.inventory.add_material(player, material, qty)
-            await ctx.send(f"✅ {player.username} +{material.name}×{qty}")
+            await ctx.send(f"✅ {player.username} +{material.name}×{qty:,}")
         elif weapon is not None:
             # for _ in range(min(qty, 10)):
             #     await self.inventory.grant_weapon(player, weapon)
@@ -223,8 +224,8 @@ class AdminMixin(LegionCogBase):
         qty: int = 1,
     ) -> None:
         """Remove an item from a player's bag (user) or legion stockpile (guild)."""
-        qty = max(1, min(qty, 100))
         material, weapon = await self._resolve_item(item)
+        qty = max(1, min(qty, 100 if material is None else ADMIN_MATERIAL_MAX))
         if isinstance(target, discord.Guild):
             legion = await self.legions.get(target.id)
             if legion is None:
@@ -236,11 +237,11 @@ class AdminMixin(LegionCogBase):
             total = await self.legions.stock_remove(legion, material, qty)
             if total is None:
                 await ctx.send(
-                    f"❌ {legion.name} stockpile short of {material.name}×{qty}."
+                    f"❌ {legion.name} stockpile short of {material.name}×{qty:,}."
                 )
             else:
                 await ctx.send(
-                    f"✅ {legion.name} stockpile −{material.name}×{qty} (now {total:,})"
+                    f"✅ {legion.name} stockpile −{material.name}×{qty:,} (now {total:,})"
                 )
             return
         player = await self.players.get(target.id)
@@ -249,10 +250,10 @@ class AdminMixin(LegionCogBase):
             return
         if material is not None:
             if await self.inventory.consume(player, {material.id: qty}):
-                await ctx.send(f"✅ {player.username} −{material.name}×{qty}")
+                await ctx.send(f"✅ {player.username} −{material.name}×{qty:,}")
             else:
                 await ctx.send(
-                    f"❌ {player.username} doesn't have {material.name}×{qty}."
+                    f"❌ {player.username} doesn't have {material.name}×{qty:,}."
                 )
         elif weapon is not None:
             pw = await PlayerWeapon.filter(

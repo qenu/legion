@@ -170,6 +170,8 @@ MUTATION_LEGION_SHIFT_CAP = 40
 FORGE_CARRY_DIVISOR = 4
 FORGE_CARRY_MAX = 10
 
+ADMIN_MATERIAL_MAX = 100_000  # per `admin give` / `admin remove` of a material
+
 # Reinforcement (+1..+10, main-hand weapons only): each try spends shards; a
 # failed try loses the shards, never the weapon or its level.
 # (success %, shards per try) for reaching +1, +2, ... Costs are Fibonacci x 9.
