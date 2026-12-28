@@ -224,18 +224,17 @@ INVENTORY_USE = "使用/裝備"
 EQUIP_TITLE = "裝備"
 INVENTORY_DISMANTLE = "拆解"
 REINFORCE_TITLE = "強化"
-REINFORCE_LEVEL = "強化 +{level}"
+REINFORCE_STATS_TITLE = "強化數值"
 REINFORCE_NEXT = "+{level} → +{next}"
 REINFORCE_RATE = "成功率: **{rate}%**"
 REINFORCE_COST = "每次消耗: {name}×{cost:,}（持有 {have:,}）"
 REINFORCE_NOW = "目前加成"
 REINFORCE_AFTER = "成功後加成"
 REINFORCE_HINT = "失敗只會消耗材料，武器與強化等級不受影響。"
-REINFORCE_BATCH_HINT = "×{count} 最多連續嘗試 {count} 次，成功或材料不足時停止。"
 REINFORCE_MAXED = "已達強化上限。"
-REINFORCE_BUTTON = "強化 ×{count}"
-REINFORCE_SUCCESS = "✨ 強化成功！**{weapon}**（嘗試 {used} 次，消耗 {name}×{spent:,}）"
-REINFORCE_FAIL = "強化失敗。（嘗試 {used} 次，消耗 {name}×{spent:,}）"
+REINFORCE_SUCCESS = "✨ 強化成功！**{weapon}**"
+REINFORCE_FAIL = "強化失敗！"
+REINFORCE_ANNOUNCE = "**{player}** 強化 **{weapon} +{level}** 成功！"
 REINFORCE_SHORT = "{name}不足。"
 REINFORCE_UNAVAILABLE = "目前無法強化這把武器。"
 REINFORCE_LOST_WARNING = "⚠️ 強化等級 +{level} 也會一併消失。"
@@ -527,6 +526,15 @@ CROWN_EMOJI = "<:crown:1526066739727827135>"
 TIMES_EMOJI = "×"
 ADDITION_EMOJI = "+"
 LEVEL_EMOJI = "Lv."
+STAR_YELLOW_EMOJI = "<:star_yellow:1587032158579728625>"
+STAR_BLUE_EMOJI = "<:star_blue:1587032193031602246>"
+STAR_PURPLE_EMOJI = "<:star_purple:1587032229819846687>"
+# Reinforcement stars, biggest first: (levels each star is worth, emoji).
+REINFORCE_STARS = (
+    (25, STAR_PURPLE_EMOJI),
+    (5, STAR_BLUE_EMOJI),
+    (1, STAR_YELLOW_EMOJI),
+)
 MAX_EMOJI = "MAX"
 
 # --- bars ---

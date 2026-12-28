@@ -313,29 +313,55 @@ class ProfileMixin(LegionCogBase):
         player: Player,
         pw_id: int,
         level: int,
-        tries: int,
     ) -> None:
         await self._defer(interaction)
         if not await self.ensure_not_afk(interaction, player):
             return
         if not await self.ensure_alive(interaction, player):
             return
-        result = await self.inventory.reinforce(player, pw_id, level, tries)
-        note = None  # stale press: just redraw the current state
+        result = await self.inventory.reinforce(player, pw_id, level, tries=1)
+        note = passed = None  # stale press: just redraw the current state
         if result is not None:
-            used, spent, success = result
-            name = (await self.inventory.shard()).name
+            used, _, success = result
             if used == 0:
-                note = strings.REINFORCE_SHORT.format(name=name)
+                note = strings.REINFORCE_SHORT.format(
+                    name=(await self.inventory.shard()).name
+                )
             elif success:
                 invalidate_player_state(player)  # stats changed
                 pw = await PlayerWeapon.get(id=pw_id).prefetch_related("weapon")
-                note = strings.REINFORCE_SUCCESS.format(
-                    weapon=render.weapon_display(pw), used=used, name=name, spent=spent
+                passed = strings.REINFORCE_SUCCESS.format(
+                    weapon=render.weapon_display(pw)
                 )
             else:
-                note = strings.REINFORCE_FAIL.format(used=used, name=name, spent=spent)
+                note = strings.REINFORCE_FAIL
+        # Redraw first: shard count, level and odds all come fresh from the DB.
         await self.show_reinforce(interaction, player, pw_id, note=note)
+        if passed is not None:
+            await self._notify(interaction, passed)
+            await self._announce_reinforce(interaction, player, pw)
+
+    async def _announce_reinforce(
+        self, interaction: discord.Interaction, player: Player, pw: PlayerWeapon
+    ) -> None:
+        """Celebrate in the legion's appointed channel. The upgrade is already
+        saved, so a missing or locked channel is never the player's problem."""
+        if interaction.guild is None:
+            return
+        legion = await self._legion_for(interaction.guild)
+        channel = (
+            interaction.guild.get_channel(legion.channel_id)
+            if legion.channel_id
+            else None
+        )
+        if channel is None:
+            return
+        try:
+            await channel.send(
+                embed=render.reinforce_announce_embed(player.username, pw)
+            )
+        except discord.HTTPException as exc:
+            log.warning("Reinforce announcement failed: {}", exc)
 
     async def press_detail_equip(
         self, interaction: discord.Interaction, player: Player, pw_id: int

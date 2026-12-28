@@ -187,7 +187,6 @@ REINFORCE_STEPS = (
     (1, 3393),
 )
 REINFORCE_MAX = len(REINFORCE_STEPS)
-REINFORCE_BATCH = 10  # the xN button: stops at the first success
 # Raw stats gained at each level by weapon category; the pattern repeats.
 REINFORCE_STATS: dict[str, tuple[dict[str, int], ...]] = {
     "sword": ({"atk": 1},),

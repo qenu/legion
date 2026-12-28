@@ -18,7 +18,6 @@ from maki.cogs.legion.calculator import (
 )
 from maki.cogs.legion.constants import (
     FORGE_CARRY_MAX,
-    REINFORCE_BATCH,
     REINFORCE_MAX,
     REINFORCE_STEPS,
     FULL_HEAL_VALUE,
@@ -654,12 +653,30 @@ def mastery_embed(
     return embed
 
 
-def weapon_display(pw: PlayerWeapon) -> str:
+def reinforce_stars(level: int) -> str:
+    """+6 -> one blue (5) and one yellow (1) star."""
+    stars = ""
+    for worth, emoji in strings.REINFORCE_STARS:
+        count, level = divmod(level, worth)
+        stars += emoji * count
+    return stars
+
+
+def weapon_name(pw: PlayerWeapon) -> str:
+    """Quality and name only, no reinforcement mark."""
     quality = strings.WEAPON_QUALITY_NAMES.get(pw.quality.value, pw.quality.value)
-    name = strings.INVENTORY_WEAPON_NAME.format(
+    return strings.INVENTORY_WEAPON_NAME.format(
         quality=quality, weapon=pw.weapon.name
     ).strip()
-    return f"{name} +{pw.reinforce}" if pw.reinforce else name
+
+
+def weapon_display(pw: PlayerWeapon, plain: bool = False) -> str:
+    """Name with reinforcement stars. ``plain`` writes +N instead, for select
+    labels and buttons, where Discord shows custom emojis as raw text."""
+    name = weapon_name(pw)
+    if not pw.reinforce:
+        return name
+    return f"{name} +{pw.reinforce}" if plain else f"{name} {reinforce_stars(pw.reinforce)}"
 
 
 def reinforce_text(category_key: str, level: int) -> str:
@@ -701,11 +718,7 @@ def reinforce_embed(
         value=reinforce_text(key, level + 1),
         inline=False,
     )
-    embed.set_footer(
-        text=strings.REINFORCE_HINT
-        + "\n"
-        + strings.REINFORCE_BATCH_HINT.format(count=REINFORCE_BATCH)
-    )
+    embed.set_footer(text=strings.REINFORCE_HINT)
     return embed
 
 
@@ -907,11 +920,6 @@ def weapon_detail_embed(
     if muts:
         avg = round(sum(muts.values()) / len(muts))
         desc_parts.append(strings.INVENTORY_POTENTIAL.format(pct=avg))
-    if pw.reinforce:
-        desc_parts.append(
-            f"{strings.REINFORCE_LEVEL.format(level=pw.reinforce)}: "
-            f"{reinforce_text(category.key, pw.reinforce)}"
-        )
     if pw.weapon.description:
         desc_parts.append(pw.weapon.description)
 
@@ -920,6 +928,12 @@ def weapon_detail_embed(
         description="\n".join(desc_parts),
         color=color,
     )
+    if pw.reinforce:
+        embed.add_field(
+            name=strings.REINFORCE_STATS_TITLE,
+            value=reinforce_text(category.key, pw.reinforce),
+            inline=False,
+        )
 
     def lock_suffix(req: int) -> str:
         if mastery_level >= req:
@@ -1128,6 +1142,16 @@ def donate_embed(
     else:
         embed.description = strings.DONATE_NOTHING
     return embed
+
+
+def reinforce_announce_embed(player_name: str, pw: PlayerWeapon) -> discord.Embed:
+    """Public shout for a successful reinforcement."""
+    return discord.Embed(
+        description=strings.REINFORCE_ANNOUNCE.format(
+            player=player_name, weapon=weapon_name(pw), level=pw.reinforce
+        ),
+        color=discord.Colour.gold(),
+    )
 
 
 def donation_announce_embed(

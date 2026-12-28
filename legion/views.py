@@ -18,7 +18,6 @@ from maki.cogs.legion.constants import (
     LOBBY_SECONDS,
     MASTERY_KIND_LIFE,
     MASTERY_KIND_WEAPONS,
-    REINFORCE_BATCH,
 )
 from maki.cogs.legion.model.model import (
     GatherSite,
@@ -793,7 +792,7 @@ class InventoryCategoryView(_AuthorOnly):
         if kind == KIND_WEAPONS:
             options = [
                 discord.SelectOption(
-                    label=render.weapon_display(w),
+                    label=render.weapon_display(w, plain=True),
                     value=f"w:{w.id}",
                     description=(
                         (INVENTORY_MAIN if w.weapon.main_weapon else INVENTORY_SUB)
@@ -912,9 +911,8 @@ class WeaponDetailView(_AuthorOnly):
 
 
 class ReinforceView(_AuthorOnly):
-    """Reinforcement: one try, or up to REINFORCE_BATCH stopping at the first
-    success. Buttons carry the level they were drawn for, so a stale press
-    can't roll at the next level's price."""
+    """Reinforcement, one try per press. The button carries the level it was
+    drawn for, so a stale press can't roll at the next level's price."""
 
     def __init__(
         self,
@@ -929,21 +927,14 @@ class ReinforceView(_AuthorOnly):
         self.cog = cog
         self.player = player
         self.pw_id = pw_id
-        for count in (1, REINFORCE_BATCH):
-            button = discord.ui.Button(
-                label=REINFORCE_BUTTON.format(count=count),
-                style=discord.ButtonStyle.success,
-                disabled=affordable < min(count, 2),  # xN = up to N
-                row=0,
-            )
+        self.level = level
+        self.attempt.disabled = affordable < 1
 
-            async def press(interaction: discord.Interaction, tries=count) -> None:
-                await self.cog.do_reinforce(
-                    interaction, self.player, self.pw_id, level, tries
-                )
-
-            button.callback = press
-            self.add_item(button)
+    @discord.ui.button(label=REINFORCE_TITLE, style=discord.ButtonStyle.success, row=0)
+    async def attempt(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.do_reinforce(interaction, self.player, self.pw_id, self.level)
 
     @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary, row=1)
     async def back(
@@ -1266,7 +1257,7 @@ class RecipeDetailView(_AuthorOnly):
             row=2,
             options=[
                 discord.SelectOption(
-                    label=render.weapon_display(w),
+                    label=render.weapon_display(w, plain=True),
                     value=str(w.id),
                     description=INVENTORY_POTENTIAL.format(
                         pct=mutation_average(w.mutations)
