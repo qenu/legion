@@ -6,6 +6,7 @@ service methods and re-render via render.py. No game logic lives here.
 
 from __future__ import annotations
 
+import io
 from typing import TYPE_CHECKING
 
 import discord
@@ -386,18 +387,21 @@ class SparView(discord.ui.View):
 
 class ResultView(discord.ui.LayoutView):
     """A fight's result (components v2), drawn from the result embeds, one per
-    page. Public and open to EVERYONE (shared page state); with several pages it
-    gets page buttons and a my-result button that answers each presser
-    EPHEMERALLY with their own line. The battle log follows as its own message:
-    v2 shows a file without the text preview, and an embed sits below its file."""
+    page. Public and open to EVERYONE (shared page state). The 戰鬥紀錄 button
+    posts the log file for everyone, once, as a normal attachment: inside a v2
+    message a file shows no text preview. With several pages there are page
+    buttons and an (ephemeral) my-result button too. All buttons go 10 minutes after the last
+    press; the webhook-sent results can't be edited past 15."""
 
     def __init__(
         self,
         embeds: list[discord.Embed],
+        log: bytes,
         personal: dict[int, str] | None = None,
     ):
         super().__init__(timeout=600)
         self.embeds = embeds
+        self.log: bytes | None = log  # None once posted
         self.personal = personal or {}
         self.page = 0
         self.message: discord.Message | None = None
@@ -419,20 +423,53 @@ class ResultView(discord.ui.LayoutView):
         if embed.footer.text:
             foot = "\n".join(f"-# {line}" for line in embed.footer.text.split("\n"))
             box.add_item(discord.ui.TextDisplay(foot))
+        if buttons and (self.log is not None or len(self.embeds) > 1):
+            box.add_item(discord.ui.Separator())
+            box.add_item(self._buttons())
         self.add_item(box)
-        if buttons and len(self.embeds) > 1:
-            self.add_item(self._buttons())
 
     def _buttons(self) -> discord.ui.ActionRow:
-        previous = discord.ui.Button(label=ARROW_LEFT_EMOJI)
-        following = discord.ui.Button(label=ARROW_RIGHT_EMOJI)
-        mine = discord.ui.Button(
-            label=SETTLE_MY_RESULT, style=discord.ButtonStyle.primary
-        )
-        previous.callback = lambda interaction: self._turn(interaction, -1)
-        following.callback = lambda interaction: self._turn(interaction, 1)
-        mine.callback = self._my_result
-        return discord.ui.ActionRow(previous, following, mine)
+        row = discord.ui.ActionRow()
+        if len(self.embeds) > 1:
+            previous = discord.ui.Button(label=ARROW_LEFT_EMOJI)
+            following = discord.ui.Button(label=ARROW_RIGHT_EMOJI)
+            mine = discord.ui.Button(
+                label=SETTLE_MY_RESULT, style=discord.ButtonStyle.primary
+            )
+            previous.callback = lambda interaction: self._turn(interaction, -1)
+            following.callback = lambda interaction: self._turn(interaction, 1)
+            mine.callback = self._my_result
+            row.add_item(previous).add_item(following).add_item(mine)
+        if self.log is not None:
+            log = discord.ui.Button(label=COMBAT_LOG_TITLE)
+            log.callback = self._send_log
+            row.add_item(log)
+        return row
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.message is not None:
+            self.message = interaction.message
+        return True  # public message, public buttons
+
+    async def _send_log(self, interaction: discord.Interaction) -> None:
+        # Taken before the first await, so two quick presses can't post twice.
+        data, self.log = self.log, None
+        self._draw()
+        none = discord.AllowedMentions.none()
+        await interaction.response.edit_message(view=self, allowed_mentions=none)
+        if data is None:
+            return
+        try:
+            await interaction.followup.send(
+                file=discord.File(io.BytesIO(data), filename=COMBAT_LOG_FILENAME),
+                # The challenger's private copy of a duel stays private.
+                ephemeral=interaction.message.flags.ephemeral,
+            )
+        except discord.HTTPException:
+            self.log = data  # not posted after all: give the button back
+            self._draw()
+            await interaction.edit_original_response(view=self, allowed_mentions=none)
+            raise
 
     async def _turn(self, interaction: discord.Interaction, step: int) -> None:
         self.page = (self.page + step) % len(self.embeds)
@@ -448,7 +485,7 @@ class ResultView(discord.ui.LayoutView):
         )
 
     async def on_timeout(self) -> None:
-        if self.message is None or len(self.embeds) < 2:
+        if self.message is None:
             return
         self._draw(buttons=False)
         try:

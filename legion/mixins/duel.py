@@ -119,18 +119,20 @@ class DuelMixin(LegionCogBase):
             await self._ensure_duel_ready(interaction, player, target)
             return
         embed = render.duel_result_embed(result, scores, self.bot.color)
-        if await self._post_duel(interaction, embed, result) == interaction.channel_id:
+        logfile = render.combat_log_bytes(result, embed.title)
+        if await self._post_duel(interaction, embed, logfile) == interaction.channel_id:
             await interaction.delete_original_response()
         else:  # posted elsewhere: the challenger sees it here too
-            await interaction.edit_original_response(
-                content=None, view=ResultView([embed]), allowed_mentions=NO_PINGS
+            view = ResultView([embed], logfile)
+            view.message = await interaction.edit_original_response(
+                content=None, view=view, allowed_mentions=NO_PINGS
             )
 
     async def _post_duel(
         self,
         interaction: discord.Interaction,
         embed: discord.Embed,
-        result: DuelResult,
+        logfile: bytes,
     ) -> int:
         """Post in the legion's appointed channel, or right here if there is
         none or it's locked. Returns the channel id used."""
@@ -140,25 +142,15 @@ class DuelMixin(LegionCogBase):
             if legion.channel_id
             else None
         )
+        view = ResultView([embed], logfile)
         if channel is not None:
             try:
-                message = await channel.send(
-                    view=ResultView([embed]), allowed_mentions=NO_PINGS
-                )
+                view.message = await channel.send(view=view, allowed_mentions=NO_PINGS)
+                return channel.id
             except discord.HTTPException as exc:
                 log.warning("Duel post failed: {}", exc)
-            else:
-                await self._post_log(
-                    message.reply,
-                    render.combat_log_file(result, embed.title),
-                    mention_author=False,
-                )
-                return channel.id
-        await interaction.followup.send(
-            view=ResultView([embed]), allowed_mentions=NO_PINGS, wait=True
-        )
-        await self._post_log(
-            interaction.followup.send, render.combat_log_file(result, embed.title)
+        view.message = await interaction.followup.send(
+            view=view, allowed_mentions=NO_PINGS, wait=True
         )
         return interaction.channel_id
 
@@ -200,11 +192,9 @@ class DuelMixin(LegionCogBase):
             return
         result = await self._fight(player, target)
         embed = render.duel_result_embed(result, None, self.bot.color)
-        await interaction.edit_original_response(
-            content=None, view=ResultView([embed]), allowed_mentions=NO_PINGS
-        )
-        await self._post_log(
-            interaction.followup.send, render.combat_log_file(result, embed.title)
+        view = ResultView([embed], render.combat_log_bytes(result, embed.title))
+        view.message = await interaction.edit_original_response(
+            content=None, view=view, allowed_mentions=NO_PINGS
         )
 
     async def decline_spar(self, interaction: discord.Interaction) -> None:

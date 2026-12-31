@@ -523,7 +523,7 @@ class ExpeditionMixin(LegionCogBase):
         )
 
         # Flip the lobby's countdown line to "preparation over", then post the
-        # results directly, then the full battle log as a text file.
+        # results directly, with the full battle log behind its button.
         await message.edit(
             embed=await self._lobby_embed(
                 instance,
@@ -536,15 +536,12 @@ class ExpeditionMixin(LegionCogBase):
             view=None,
         )
         embeds, personal = render.settlement_embeds(report, result, self.bot.color)
-        view = ResultView(embeds, personal)
+        view = ResultView(
+            embeds, render.combat_log_bytes(result, embeds[0].title), personal
+        )
         # v2 text pings where embeds never did: player names must not.
         view.message = await message.reply(
             view=view, allowed_mentions=discord.AllowedMentions.none()
-        )
-        await self._post_log(
-            view.message.reply,
-            render.combat_log_file(result, embeds[0].title),
-            mention_author=False,
         )
         if report.boss_killed:
             await self.announce_boss_kill(message.channel, instance.legion, report.boss)

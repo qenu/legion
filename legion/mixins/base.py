@@ -11,7 +11,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import discord
-from loguru import logger as log
 
 from maki.cogs.legion import strings
 from maki.cogs.legion.calculator import mastery_erosion_pts
@@ -110,15 +109,6 @@ class LegionCogBase:
             await interaction.edit_original_response(**kwargs)
         else:
             await interaction.response.edit_message(**kwargs)
-
-    @staticmethod
-    async def _post_log(send, file: discord.File, **kwargs) -> None:
-        """The battle log, silently, right under its result. The result is
-        already out, so a refusal (no permission to attach files) only logs."""
-        try:
-            await send(file=file, silent=True, **kwargs)
-        except discord.HTTPException as exc:
-            log.warning("Battle log post failed: {}", exc)
 
     @staticmethod
     async def _defer(interaction: discord.Interaction, ephemeral: bool = False) -> None:
