@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import discord
 from loguru import logger as log
 
-from maki.cogs.legion import render, strings
+from maki.cogs.legion import strings
 from maki.cogs.legion.calculator import mastery_erosion_pts
 from maki.cogs.legion.constants import (
     ContentStatus,
@@ -23,13 +23,11 @@ from maki.cogs.legion.constants import (
 )
 from maki.cogs.legion.model.model import GamePatch, Legion, Material, Player, Weapon
 from maki.cogs.legion.simulation import (
-    DuelResult,
-    SimulationResult,
     effective_max_hp,
     effective_max_hp_and_regen,
 )
 from maki.cogs.legion.utils import clean_legion_name, clean_player_name, patch_phase
-from maki.cogs.legion.views import OnboardView
+from maki.cogs.legion.views import OnboardView, ResultView
 
 if TYPE_CHECKING:
     import asyncio
@@ -114,18 +112,20 @@ class LegionCogBase:
             await interaction.response.edit_message(**kwargs)
 
     @staticmethod
-    async def _send_with_log(
-        send, result: SimulationResult | DuelResult, embed: discord.Embed, **kwargs
-    ) -> discord.Message:
-        """Send a fight's result with its battle log attached. Without the
-        permission to attach files, the result still goes out alone."""
+    async def _post_result(call, view: ResultView, edit: bool = False, **kwargs):
+        """Send (or edit into) a fight's result with its battle log. Without
+        the permission to attach files, the result still goes out alone."""
+        # v2 text pings where embeds never did: player names must not.
+        kwargs["allowed_mentions"] = discord.AllowedMentions.none()
+        key = "attachments" if edit else "files"
         try:
-            return await send(
-                embed=embed, file=render.combat_log_file(result, embed.title), **kwargs
-            )
+            return await call(view=view, **{key: view.files()}, **kwargs)
         except discord.Forbidden:
+            if view.log is None:
+                raise
             log.warning("Battle log not attached: missing permission")
-            return await send(embed=embed, **kwargs)
+            view.drop_log()
+            return await call(view=view, **{key: []}, **kwargs)
 
     @staticmethod
     async def _defer(interaction: discord.Interaction, ephemeral: bool = False) -> None:

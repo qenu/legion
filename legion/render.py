@@ -1,7 +1,6 @@
 """Embed builders for the legion cog. Pure presentation: take models /
 dataclasses, return discord.Embed. No DB access, no state."""
 
-import io
 from datetime import datetime
 
 import discord
@@ -370,7 +369,7 @@ def _round_lines(events: list[CombatEvent]) -> list[str]:
 
 
 def _state_line(name: str, snap: Snapshot, percent: bool) -> str:
-    """``小明 [████████░░] 83/100 護盾 10 中毒×2（剩 3 回合）``"""
+    """The name, then ``[████████░░] 83/100 護盾 10 中毒×2（剩 3 回合）``."""
     ratio = snap.hp / max(1, snap.max_hp)
     filled = max(1, round(ratio * 10)) if snap.hp else 0
     hp = (
@@ -378,7 +377,7 @@ def _state_line(name: str, snap: Snapshot, percent: bool) -> str:
         if percent
         else f"{snap.hp:,}/{snap.max_hp:,}"
     )
-    parts = [name, f"[{'█' * filled}{'░' * (10 - filled)}]", hp]
+    parts = [f"{name}\n[{'█' * filled}{'░' * (10 - filled)}]", hp]
     if not snap.hp:
         return " ".join([*parts, strings.SETTLE_DIED])
     if snap.shield:
@@ -473,13 +472,10 @@ def combat_log_text(result: SimulationResult | DuelResult, title: str) -> str:
     return "\n".join(out)
 
 
-def combat_log_file(
-    result: SimulationResult | DuelResult, title: str
-) -> discord.File:
-    """A File can be sent once: build a new one per message. The BOM tells
-    clients it's UTF-8, or some show the Chinese as garbage."""
-    data = combat_log_text(result, title).encode("utf-8-sig")
-    return discord.File(io.BytesIO(data), filename=strings.COMBAT_LOG_FILENAME)
+def combat_log_bytes(result: SimulationResult | DuelResult, title: str) -> bytes:
+    """The log as file content. The BOM tells clients it's UTF-8, or some show
+    the Chinese as garbage."""
+    return combat_log_text(result, title).encode("utf-8-sig")
 
 
 def _signed_delta(value: int) -> str:
@@ -622,15 +618,6 @@ def settlement_embeds(
             embed.set_footer(text=footer)
         embeds.append(embed)
     return embeds, personal
-
-
-def settlement_embed(
-    report: SettlementReport,
-    result: SimulationResult,
-    color: discord.Colour,
-) -> discord.Embed:
-    """Back-compat single-embed view (first page)."""
-    return settlement_embeds(report, result, color)[0][0]
 
 
 def _boss_ranking(ranking: list[tuple[str, int]]) -> str:

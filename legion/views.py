@@ -6,6 +6,7 @@ service methods and re-render via render.py. No game logic lives here.
 
 from __future__ import annotations
 
+import io
 from typing import TYPE_CHECKING
 
 import discord
@@ -37,7 +38,6 @@ if TYPE_CHECKING:
 RANDOM_GROUND_VALUE = "__random__"
 
 from maki.core.constants import interaction_error
-from maki.core.view import GenericEmbedPaginator
 from .strings import *
 
 
@@ -385,42 +385,99 @@ class SparView(discord.ui.View):
         await self.cog.decline_spar(interaction)
 
 
-class SettlementPaginator(GenericEmbedPaginator):
-    """Public settlement pages: open to EVERYONE (shared page state), no
-    close button (nobody should delete the legion's battle record), plus a
-    my-result button that answers each presser EPHEMERALLY with their own
-    line -- off-page players never need to touch the pager."""
+class ResultView(discord.ui.LayoutView):
+    """A fight's result (components v2, so the battle log file can sit BELOW
+    it). Drawn from the result embeds, one per page. Public and open to
+    EVERYONE (shared page state); with several pages it gets page buttons and a
+    my-result button that answers each presser EPHEMERALLY with their own line.
+
+    A File can be sent once, so every send and edit takes a new ``file()``."""
 
     def __init__(
         self,
         embeds: list[discord.Embed],
-        personal: dict[int, str],
+        log: bytes,
+        personal: dict[int, str] | None = None,
     ):
-        super().__init__(embeds, author=None, timeout=600)
-        self.personal = personal
+        super().__init__(timeout=600)
+        self.embeds = embeds
+        self.log: bytes | None = log
+        self.personal = personal or {}
+        self.page = 0
         self.message: discord.Message | None = None
-        self.remove_item(self.remove)  # inherited close/delete button
+        self._draw()
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.message is not None:
-            self.message = interaction.message
-        return True  # public message, public buttons
+    def files(self) -> list[discord.File]:
+        if self.log is None:
+            return []
+        return [discord.File(io.BytesIO(self.log), filename=COMBAT_LOG_FILENAME)]
+
+    def drop_log(self) -> None:
+        """Not allowed to attach files here: the result goes out alone."""
+        self.log = None
+        self._draw()
+
+    def _draw(self, buttons: bool = True) -> None:
+        self.clear_items()
+        embed = self.embeds[self.page]
+        head = f"### {embed.title}"
+        if embed.author.name:
+            head = f"-# {embed.author.name}\n{head}"
+        if embed.description:
+            head += f"\n{embed.description}"
+        box = discord.ui.Container(discord.ui.TextDisplay(head), accent_color=embed.color)
+        if embed.fields:
+            box.add_item(discord.ui.Separator())
+        for f in embed.fields:
+            box.add_item(discord.ui.TextDisplay(f"**{f.name}**\n{f.value}"))
+        if embed.footer.text:
+            foot = "\n".join(f"-# {line}" for line in embed.footer.text.split("\n"))
+            box.add_item(discord.ui.TextDisplay(foot))
+        if self.log is not None:
+            box.add_item(discord.ui.Separator())
+            box.add_item(discord.ui.File(f"attachment://{COMBAT_LOG_FILENAME}"))
+        self.add_item(box)
+        if buttons and len(self.embeds) > 1:
+            self.add_item(self._buttons())
+
+    def _buttons(self) -> discord.ui.ActionRow:
+        previous = discord.ui.Button(label=ARROW_LEFT_EMOJI)
+        following = discord.ui.Button(label=ARROW_RIGHT_EMOJI)
+        mine = discord.ui.Button(
+            label=SETTLE_MY_RESULT, style=discord.ButtonStyle.primary
+        )
+        previous.callback = lambda interaction: self._turn(interaction, -1)
+        following.callback = lambda interaction: self._turn(interaction, 1)
+        mine.callback = self._my_result
+        return discord.ui.ActionRow(previous, following, mine)
+
+    async def _turn(self, interaction: discord.Interaction, step: int) -> None:
+        self.page = (self.page + step) % len(self.embeds)
+        self._draw()
+        await interaction.response.edit_message(
+            view=self,
+            attachments=self.files(),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _my_result(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(
+            self.personal.get(interaction.user.id) or SETTLE_MY_RESULT_NONE,
+            ephemeral=True,
+        )
 
     async def on_timeout(self) -> None:
-        if self.message is not None:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
-
-    @discord.ui.button(label=SETTLE_MY_RESULT, style=discord.ButtonStyle.primary)
-    async def my_result(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ) -> None:
-        text = self.personal.get(interaction.user.id)
-        await interaction.response.send_message(
-            text or SETTLE_MY_RESULT_NONE, ephemeral=True
-        )
+        if self.message is None or len(self.embeds) < 2:
+            return
+        self._draw(buttons=False)
+        try:
+            await self.message.edit(
+                view=self,
+                attachments=self.files(),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            pass
 
 
 # --- legion ---------------------------------------------------------------------

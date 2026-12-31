@@ -45,7 +45,7 @@ from maki.cogs.legion.views import (
     CaptchaView,
     GroundSelectView,
     LobbyView,
-    SettlementPaginator,
+    ResultView,
 )
 
 
@@ -536,14 +536,9 @@ class ExpeditionMixin(LegionCogBase):
             view=None,
         )
         embeds, personal = render.settlement_embeds(report, result, self.bot.color)
-        if len(embeds) == 1:
-            await self._send_with_log(message.reply, result, embeds[0])
-        else:
-            # Public pager (shared page state, open to all) + ephemeral
-            # my-result button. Turning pages keeps the attached log.
-            pager = SettlementPaginator(embeds, personal)
-            pager.message = await self._send_with_log(
-                message.reply, result, embeds[0], view=pager
-            )
+        view = ResultView(
+            embeds, render.combat_log_bytes(result, embeds[0].title), personal
+        )
+        view.message = await self._post_result(message.reply, view)
         if report.boss_killed:
             await self.announce_boss_kill(message.channel, instance.legion, report.boss)
