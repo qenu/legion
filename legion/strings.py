@@ -112,8 +112,6 @@ HUNTING_EXPEDITION_GROUP_DESC_LIST = [
 HUNTING_EXPEDITION_ROUNDSLIMIT = "你必須在 **{rounds} 回合** 內擊敗它"
 HUNTING_EXPEDITION_TIMELEFT = "準備階段剩餘時間：<t:{expires}:R>"
 HUNTING_PREPARATION_OVER = "準備階段已結束"
-COMBAT_LOG_BUTTON = "戰鬥紀錄"
-COMBAT_LOG_FIELD = "第 {round_no} 回合"
 HUNTING_EXPEDITION_BUSY = "你目前正在 **{ground}** 進行遠征，無法進行其他操作。"
 HUNTING_EXPEDITION_BUSY_SHORT = "目前正在進行遠征，無法進行該操作。"
 HUNTING_PARTY = "參與者"
@@ -146,7 +144,15 @@ BOSS_RANK_TITLE = "傷害排行"
 BOSS_RANK_LINE = "{rank}. {name} — {damage:,}"
 BOSS_RANK_EMPTY = "還沒有人挑戰過。"
 BOSS_FOOTER = "首領戰不會消耗生命值，結束後恢復為戰鬥前的狀態。"
-BOSS_ROUNDS = "戰鬥回合數: **{rounds} 回合**"
+BOSS_LOBBY_AUTHOR = "首領討伐"
+BOSS_ROUNDS_TITLE = "戰鬥回合數"
+BOSS_ROUNDS = "{rounds} 回合"
+BOSS_WARNING_TITLE = "⚠️ 挑戰次數"
+BOSS_WARNING = (
+    "參加會消耗 **1** 次挑戰次數，每人每日限 **{per_day}** 次。\n"
+    "本週挑戰滿 **{need}** 次才能領取獎勵。"
+)
+BOSS_LOBBY_PLAYER = "{name}（今日剩餘 {left} 次）"
 BOSS_NONE = "目前沒有首領怪物。"
 BOSS_OVER = "這隻首領已經被擊敗或離開了。"
 BOSS_NO_ATTEMPTS = "你今天的首領挑戰次數已用完，<t:{ts}:R> 重置。"
@@ -196,30 +202,42 @@ GATHER_AFK_SINCE = "放置開始於"
 GATHER_NO_SUCH_SITE = "找不到指定的採集地點。"
 
 # --- combat ---
-COMBAT_EVENT = {
-    "skill": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成 **{value:,}** 點傷害",
-    "attack": "**{actor}** 攻擊了 **{target}** 造成 **{value:,}** 點傷害",
-    "heal": "**{actor}** 使用 __{detail}__ 治療了 **{target}** ，恢復 **{value:,}** 點生命值",
-    "stun": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成了眩暈",
-    "stun_resisted": "**{actor}** 抵抗了 __{detail}__ 的眩暈",
-    "stunned": "**{actor}** 眩暈中，無法行動！",
-    "bleed": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成流血",
-    "bleed_tick": "**{actor}** 受到了 **{value:,}** 點流血傷害",
-    "poison": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成中毒",
-    "poison_tick": "**{actor}** 受到了 **{value:,}** 點中毒傷害",
-    "poison_effect": "**{actor}** 毒性擴散，額外承受了 **{value:,}** 點傷害",
-    "burn": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成燃燒",
-    "burn_tick": "**{actor}** 受到了 **{value:,}** 點燃燒傷害",
-    "burn_effect": "**{actor}** 遭到灼傷，額外承受了 **{value:,}** 點傷害",
-    "freeze": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成了冰凍",
-    "freeze_tick": "**{actor}** 受到了 **{value:,}** 點冰凍傷害",
-    "freeze_effect": "**{actor}** 遭到冰凍，無法行動！",
-    "death": "**{actor}** 倒下了!",
-    "passive": "**{actor}** 的 __{detail}__ 發動了！",
-    "shield_applied": "**{actor}** 使用 __{detail}__ 施加了護盾，獲得了 **{value:,}** 點護盾值",
+# The battle log is a plain text file: no markdown, no custom emojis.
+COMBAT_LOG_FILENAME = "battle_log.txt"  # Discord mangles Chinese file names
+COMBAT_LOG_TITLE = "戰鬥紀錄"
+COMBAT_LOG_ROUND = "第 {round_no} 回合"
+COMBAT_LOG_ACTION = "{actor} → {target}：{moves}"
+COMBAT_LOG_SELF = "{actor}：{moves}"
+COMBAT_LOG_ATTACK = "攻擊"
+COMBAT_LOG_ABSORBED = "（護盾吸收 {value:,}）"
+COMBAT_LOG_MOVES = {
+    "hit": "{name} {value:,}",
+    "heal": "{name} 恢復 {value:,}",
+    "shield_applied": "{name} 護盾 {value:,}",
+    "status": "{name}（{status}）",
 }
-COMBAT_ROUND = "戰鬥紀錄 第 {round_no} / {rounds_limit} 回合"
-COMBAT_ROUND_EMPTY = "沒有任何事件發生。"
+COMBAT_LOG_STATUS = {
+    "bleed": "流血",
+    "poison": "中毒",
+    "burn": "燃燒",
+    "freeze": "冰凍",
+    "stun": "眩暈",
+}
+COMBAT_LOG_DOT = "{actor} 受到 {value:,} 點{status}傷害（來自 {source}）"
+COMBAT_LOG_NOTES = {
+    "stun_resisted": "{actor} 抵抗了 {detail} 的眩暈",
+    "stunned": "{actor} 眩暈中，無法行動！",
+    "freeze_effect": "{actor} 遭到冰凍，無法行動！",
+    "death": "{actor} 倒下了!",
+    "passive": "{actor} 的 {detail} 發動了！",
+}
+COMBAT_LOG_PARTY = "【隊伍】"
+COMBAT_LOG_ENEMIES = "【敵人】"
+COMBAT_LOG_FIGHTERS = "【雙方】"
+COMBAT_LOG_SHIELD = "護盾 {value:,}"
+COMBAT_LOG_STATUS_LEFT = "{status}{stacks}（剩 {rounds} 回合）"
+COMBAT_LOG_TOTALS = "戰鬥統計"
+COMBAT_LOG_SOURCES = "傷害來源"
 
 # --- settlement log ---
 SETTLE_OUTSIDER_TAG = "不在從屬的兵團中"

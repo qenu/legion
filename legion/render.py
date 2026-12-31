@@ -1,6 +1,7 @@
 """Embed builders for the legion cog. Pure presentation: take models /
 dataclasses, return discord.Embed. No DB access, no state."""
 
+import io
 from datetime import datetime
 
 import discord
@@ -60,7 +61,9 @@ from maki.cogs.legion.settlement import SettlementReport
 from maki.cogs.legion.simulation import (
     CombatEvent,
     DuelResult,
+    PlayerState,
     SimulationResult,
+    Snapshot,
     category_bonuses,
 )
 
@@ -96,6 +99,9 @@ def _formula_value(expr, tier: int, mutation: int | None = None) -> int:
     except ValueError:
         return 0  # bad formula should never pass the patch validator
     return mutated(tier_scaled(base, tier), mutation)
+
+
+BOSS_COLOR = discord.Colour.red()
 
 
 # --- expedition --------------------------------------------------------------
@@ -167,6 +173,73 @@ def ground_detail_embed(
     return embed
 
 
+def _lobby_countdown(expires_at: datetime, started: bool) -> str:
+    """At expiry the countdown line flips to the preparation-over notice."""
+    if started:
+        return strings.HUNTING_PREPARATION_OVER
+    return strings.HUNTING_EXPEDITION_TIMELEFT.format(
+        expires=int(expires_at.timestamp())
+    )
+
+
+def _add_party_field(embed: discord.Embed, participants: list[str]) -> None:
+    names = "\n".join(f"- {n}" for n in participants[:LOBBY_PLAYERS_SHOWN])
+    if len(participants) > LOBBY_PLAYERS_SHOWN:
+        names += "\n..."
+    embed.add_field(
+        name=f"{strings.HUNTING_PARTY} ({len(participants)}{strings.PLAYER_UNIT})",
+        value=names or strings.HUNTING_PARTY_EMPTY,
+        inline=False,
+    )
+
+
+def _boss_hp_line(hp: int, max_hp: int) -> str:
+    return strings.BOSS_HP_LINE.format(
+        bar=progress_bar(hp / max(1, max_hp) * 100), hp=hp, max_hp=max_hp
+    )
+
+
+def boss_lobby_embed(
+    ground: HuntingGround,
+    mob: Mob,
+    hp: int,
+    max_hp: int,
+    participants: list[tuple[str, int]],  # (name, tries left after this run)
+    expires_at: datetime,
+    started: bool = False,
+) -> discord.Embed:
+    """The boss's own join post: red, with its HP and what joining costs."""
+    embed = discord.Embed(
+        title=f"{strings.SKULL_EMOJI} {mob.name}",
+        description="\n".join(
+            filter(None, [ground.description, _lobby_countdown(expires_at, started)])
+        ),
+        color=BOSS_COLOR,
+    )
+    embed.set_author(name=strings.BOSS_LOBBY_AUTHOR)
+    embed.add_field(
+        name=strings.BOSS_HP_TITLE, value=_boss_hp_line(hp, max_hp), inline=False
+    )
+    embed.add_field(
+        name=strings.BOSS_ROUNDS_TITLE,
+        value=strings.BOSS_ROUNDS.format(rounds=mob.rounds_limit),
+        inline=False,
+    )
+    embed.add_field(
+        name=strings.BOSS_WARNING_TITLE,
+        value=strings.BOSS_WARNING.format(
+            per_day=BOSS_ATTEMPTS_PER_DAY, need=BOSS_CLAIM_ATTEMPTS
+        ),
+        inline=False,
+    )
+    _add_party_field(
+        embed,
+        [strings.BOSS_LOBBY_PLAYER.format(name=n, left=k) for n, k in participants],
+    )
+    embed.set_footer(text=strings.BOSS_FOOTER)
+    return embed
+
+
 def lobby_embed(
     ground: HuntingGround,
     mobs: list[Mob],
@@ -175,7 +248,6 @@ def lobby_embed(
     expires_at: datetime,
     color: discord.Colour,
     started: bool = False,
-    boss: bool = False,
 ) -> discord.Embed:
     where = (
         ground.name if not random_ground else f"{ground.name} ({strings.RANDOM_PREFIX})"
@@ -194,36 +266,16 @@ def lobby_embed(
     desc = templates[hash(where) % len(templates)].format(
         ground=ground.name, mob=lead.name, tier=lead.tier
     )
-    rounds_limit = (
-        strings.BOSS_ROUNDS if boss else strings.HUNTING_EXPEDITION_ROUNDSLIMIT
-    ).format(rounds=max(m.rounds_limit for m in mobs))
-    # At expiry the countdown line flips to the preparation-over notice.
-    time_left = (
-        strings.HUNTING_PREPARATION_OVER
-        if started
-        else strings.HUNTING_EXPEDITION_TIMELEFT.format(
-            expires=int(expires_at.timestamp())
-        )
+    rounds_limit = strings.HUNTING_EXPEDITION_ROUNDSLIMIT.format(
+        rounds=max(m.rounds_limit for m in mobs)
     )
     embed = discord.Embed(
         title=f"{where}",
-        description="\n".join([desc, rounds_limit, time_left]),
+        description="\n".join([desc, rounds_limit, _lobby_countdown(expires_at, started)]),
         color=color,
     )
     embed.set_author(name=strings.HUNTING_EXPEDITION_IN_PROGRESS)
-    if len(participants) > LOBBY_PLAYERS_SHOWN:
-        names = (
-            "\n".join(f"- {n}" for n in participants[:LOBBY_PLAYERS_SHOWN]) + "\n..."
-        )
-    else:
-        names = (
-            "\n".join(f"- {n}" for n in participants[:LOBBY_PLAYERS_SHOWN])
-            or strings.HUNTING_PARTY_EMPTY
-        )
-    embed.add_field(
-        name=f"{strings.HUNTING_PARTY} ({len(participants)}{strings.PLAYER_UNIT})",
-        value=names,
-    )
+    _add_party_field(embed, participants)
     embed.set_footer(
         text=strings.HUNTING_FOOTER_TOOLTIP.format(
             command=strings.EXPEDITION_COMMAND_NAME
@@ -232,147 +284,202 @@ def lobby_embed(
     return embed
 
 
-def event_line(e: CombatEvent) -> str:
-    template = strings.COMBAT_EVENT.get(e.kind, "{actor} {kind}")
-    return template.format(
-        actor=e.actor, target=e.target, value=e.value, detail=e.detail, kind=e.kind
-    )
-
-
-COMBAT_LOG_FIELDS_PER_EMBED = 6
-COMBAT_LOG_EMBED_CHAR_BUDGET = 5500  # under Discord's 6000 total-embed ceiling
 EMBED_FIELD_VALUE_LIMIT = 1024  # Discord's hard per-field cap
-BLANK_FIELD_NAME = "​"  # zero-width space: a "blank" continuation header
-# (Discord rejects truly empty field names, so blank = invisible.)
+BLANK_FIELD_NAME = "\u200b"  # Discord rejects empty field names; this is invisible
 
 
-# DoT flavors whose per-round log lines collapse into one summed line.
-_DOT_LABELS = ("bleed", "poison", "burn", "freeze")
+# --- battle log (text file) --------------------------------------------------
+
+_LOG_RULE = "─" * 24
+_DOT_FLAVORS = ("bleed", "poison", "burn", "freeze")
 
 
-def _collapse_dot_events(events: list[CombatEvent]) -> list[CombatEvent]:
-    """Within one round, merge each victim's DoT chatter into a single line
-    per flavor: base ticks AND bonus procs (poison spread, burn doubles) sum
-    into one ``{label}_tick`` event at the first tick's position. Purely
-    presentational -- the simulation's raw events are never mutated. The
-    mob's freeze SKIP ("freeze_effect" with no value) is not damage and
-    passes through untouched."""
-    out: list[CombatEvent] = []
-    sums: dict[tuple[str, str], CombatEvent] = {}
-    for e in events:
-        label = None
-        if e.kind.endswith("_tick"):
-            label = e.kind[: -len("_tick")]
-        elif e.kind.endswith("_effect") and e.value:
-            label = e.kind[: -len("_effect")]
-        if label not in _DOT_LABELS:
-            out.append(e)
-            continue
-        key = (e.actor, label)
-        merged = sums.get(key)
-        if merged is None:
-            merged = CombatEvent(
-                tick=e.tick,
-                round=e.round,
-                actor=e.actor,
-                kind=f"{label}_tick",
-                value=e.value,
+def _dot_flavor(e: CombatEvent) -> str | None:
+    """The flavor of a DoT damage event. A freeze's lost turn deals none."""
+    flavor, _, suffix = e.kind.rpartition("_")
+    if flavor in _DOT_FLAVORS and suffix in ("tick", "effect") and e.value:
+        return flavor
+    return None
+
+
+def _absorbed(value: int) -> str:
+    return strings.COMBAT_LOG_ABSORBED.format(value=value) if value else ""
+
+
+def _move_text(e: CombatEvent) -> str | None:
+    """One move inside an action line; None = the event gets its own line."""
+    if e.kind in ("attack", "skill"):
+        return strings.COMBAT_LOG_MOVES["hit"].format(
+            name=e.detail or strings.COMBAT_LOG_ATTACK, value=e.value
+        ) + _absorbed(e.absorbed)
+    if e.kind in ("heal", "shield_applied"):
+        return strings.COMBAT_LOG_MOVES[e.kind].format(name=e.detail, value=e.value)
+    if e.kind in strings.COMBAT_LOG_STATUS:
+        return strings.COMBAT_LOG_MOVES["status"].format(
+            name=e.detail, status=strings.COMBAT_LOG_STATUS[e.kind]
+        )
+    return None
+
+
+def _round_lines(events: list[CombatEvent]) -> list[str]:
+    """A round's events in order. One actor's back-to-back moves on the same
+    target share a line; each victim's DoT damage is summed per flavor and
+    source, where the first tick landed."""
+    lines: list[str] = []
+    moves: list[str] = []
+    turn: tuple | None = None
+    dots: dict[tuple, list[int]] = {}  # key -> [line index, damage, absorbed]
+
+    def flush() -> None:
+        if turn is not None:
+            template = (
+                strings.COMBAT_LOG_ACTION if turn[2] else strings.COMBAT_LOG_SELF
             )
-            sums[key] = merged
-            out.append(merged)
+            lines.append(
+                template.format(actor=turn[1], target=turn[2], moves="、".join(moves))
+            )
+        moves.clear()
+
+    for e in events:
+        move = _move_text(e)
+        key = (e.tick, e.actor, e.target) if move else None
+        if key is None or key != turn:
+            flush()
+            turn = key
+        if move:
+            moves.append(move)
+        elif flavor := _dot_flavor(e):
+            dot = dots.get((e.tick, e.actor, flavor, e.source))
+            if dot is None:
+                dot = dots[(e.tick, e.actor, flavor, e.source)] = [len(lines), 0, 0]
+                lines.append("")
+            dot[1] += e.value
+            dot[2] += e.absorbed
+            lines[dot[0]] = strings.COMBAT_LOG_DOT.format(
+                actor=e.actor,
+                value=dot[1],
+                status=strings.COMBAT_LOG_STATUS[flavor],
+                source=e.source,
+            ) + _absorbed(dot[2])
         else:
-            merged.value += e.value
-    return out
+            lines.append(
+                strings.COMBAT_LOG_NOTES[e.kind].format(actor=e.actor, detail=e.detail)
+            )
+    flush()
+    return lines
 
 
-def _round_fields(name: str, lines: list[str]) -> list[tuple[str, str]]:
-    """One round's event lines as embed fields that respect the 1024-char
-    value cap: the first carries the round header, overflow continues in
-    extra fields with a blank name -- split on LINE boundaries, never
-    mid-sentence."""
-    chunks: list[str] = []
-    buf = ""
-    for line in lines:
-        line = line[:EMBED_FIELD_VALUE_LIMIT]  # single monster line safety
-        if buf and len(buf) + 1 + len(line) > EMBED_FIELD_VALUE_LIMIT:
-            chunks.append(buf)
-            buf = line
+def _state_line(name: str, snap: Snapshot, percent: bool) -> str:
+    """``小明 [████████░░] 83/100 護盾 10 中毒×2（剩 3 回合）``"""
+    ratio = snap.hp / max(1, snap.max_hp)
+    filled = max(1, round(ratio * 10)) if snap.hp else 0
+    hp = (
+        f"{max(1, round(ratio * 100)) if snap.hp else 0}%"
+        if percent
+        else f"{snap.hp:,}/{snap.max_hp:,}"
+    )
+    parts = [name, f"[{'█' * filled}{'░' * (10 - filled)}]", hp]
+    if not snap.hp:
+        return " ".join([*parts, strings.SETTLE_DIED])
+    if snap.shield:
+        parts.append(strings.COMBAT_LOG_SHIELD.format(value=snap.shield))
+    statuses = dict(snap.dots)
+    if snap.stun_rounds:
+        statuses["stun"] = (1, snap.stun_rounds)
+    for label, (stacks, left) in statuses.items():
+        parts.append(
+            strings.COMBAT_LOG_STATUS_LEFT.format(
+                status=strings.COMBAT_LOG_STATUS[label],
+                stacks=f"×{stacks}" if stacks > 1 else "",
+                rounds=left,
+            )
+        )
+    return " ".join(parts)
+
+
+def _totals_lines(player: PlayerState, events: list[CombatEvent]) -> list[str]:
+    """One player's fight in numbers, damage split by where it came from."""
+    sources: dict[str, int] = {}
+    absorbed = 0
+    for e in events:
+        flavor = _dot_flavor(e)
+        if player.name == (e.actor if flavor else e.target):
+            absorbed += e.absorbed
+        if flavor and e.source == player.name:
+            label = strings.COMBAT_LOG_STATUS[flavor]
+        elif e.kind in ("attack", "skill") and e.actor == player.name:
+            label = e.detail or strings.COMBAT_LOG_ATTACK
         else:
-            buf = f"{buf}\n{line}" if buf else line
-    if buf:
-        chunks.append(buf)
-    if not chunks:
-        chunks = [strings.COMBAT_ROUND_EMPTY]
-    return [
-        (name if i == 0 else BLANK_FIELD_NAME, chunk)
-        for i, chunk in enumerate(chunks)
+            continue
+        sources[label] = sources.get(label, 0) + e.value
+    lines = [
+        player.name,
+        f"  {strings.SETTLE_DAMAGE_DEALT}: {player.damage_dealt:,}",
+        f"  {strings.SETTLE_DAMAGE_TAKEN}: {player.damage_taken:,}{_absorbed(absorbed)}",
+        f"  {strings.SETTLE_HEAL_DONE}: {player.healing_done:,}",
     ]
+    if sources:
+        total = sum(sources.values())
+        ordered = sorted(sources.items(), key=lambda kv: kv[1], reverse=True)
+        lines.append(
+            f"  {strings.COMBAT_LOG_SOURCES}: "
+            + "、".join(f"{k} {v:,} ({v * 100 / total:.0f}%)" for k, v in ordered)
+        )
+    return lines
 
 
-def combat_log_embeds(
-    result: SimulationResult, rounds_limit: int, color: discord.Colour
-) -> list[discord.Embed]:
-    """The fight as embeds: one field per round (name 第 X 回合, value = its
-    events). Up to COMBAT_LOG_FIELDS_PER_EMBED fields per embed, spilling to the
-    next embed when a field would blow the per-embed char budget. Every embed
-    carries the 戰鬥紀錄 author line and a timestamp; the caller paginates."""
+def combat_log_text(result: SimulationResult | DuelResult, title: str) -> str:
+    """The whole fight: each round's moves, then how both sides stand after it,
+    then per-player totals. Duels show HP as a share, like their result."""
+    duel = isinstance(result, DuelResult)
+    if duel:
+        players = list(result.fighters)
+        sides = [(strings.COMBAT_LOG_FIGHTERS, players)]
+    else:
+        players = result.party
+        sides = [
+            (strings.COMBAT_LOG_PARTY, players),
+            (strings.COMBAT_LOG_ENEMIES, result.mobs),
+        ]
+
+    def standing(round_no: int) -> list[str]:
+        snaps = result.snapshots.get(round_no, {})
+        lines = []
+        for header, side in sides:
+            lines += ["", header]
+            lines += [
+                _state_line(c.name, snaps[c.name], duel)
+                for c in side
+                if c.name in snaps
+            ]
+        return lines
+
     rounds: dict[int, list[CombatEvent]] = {}
     for e in result.events:
         rounds.setdefault(e.round, []).append(e)
-
-    fields: list[tuple[str, str]] = []
+    out = [strings.COMBAT_LOG_TITLE, title.replace("**", ""), *standing(0)]
     for round_no in sorted(rounds):
-        name = strings.COMBAT_LOG_FIELD.format(round_no=round_no)
-        # DoT chatter collapses to one summed line per victim per flavor;
-        # a still-busy round then splits into continuation fields (blank
-        # names) to respect the 1024-char field cap.
-        collapsed = _collapse_dot_events(rounds[round_no])
-        fields.extend(_round_fields(name, [event_line(e) for e in collapsed]))
-    if not fields:  # a fight with no recorded events (shouldn't happen)
-        fields = [
-            (strings.COMBAT_LOG_FIELD.format(round_no=0), strings.COMBAT_ROUND_EMPTY)
+        out += [
+            "",
+            _LOG_RULE,
+            strings.COMBAT_LOG_ROUND.format(round_no=round_no),
+            _LOG_RULE,
+            *_round_lines(rounds[round_no]),
+            *standing(round_no),
         ]
-
-    def _fresh() -> discord.Embed:
-        embed = discord.Embed(color=color)
-        embed.set_author(name=strings.COMBAT_LOG_BUTTON)
-        embed.timestamp = discord.utils.utcnow()
-        return embed
-
-    embeds: list[discord.Embed] = []
-    current = _fresh()
-    used, count = 0, 0
-    for name, value in fields:
-        cost = len(name) + len(value)
-        if count and (
-            count >= COMBAT_LOG_FIELDS_PER_EMBED
-            or used + cost > COMBAT_LOG_EMBED_CHAR_BUDGET
-        ):
-            embeds.append(current)
-            current = _fresh()
-            used, count = 0, 0
-        current.add_field(name=name, value=value, inline=False)
-        used += cost
-        count += 1
-    embeds.append(current)
-    return embeds
+    out += ["", _LOG_RULE, strings.COMBAT_LOG_TOTALS, _LOG_RULE]
+    for player in players:
+        out += [*_totals_lines(player, result.events), ""]
+    return "\n".join(out)
 
 
-def round_embed(
-    round_no: int,
-    rounds_limit: int,
-    events: list[CombatEvent],
-    color: discord.Colour,
-) -> discord.Embed:
-    lines = [event_line(e) for e in _collapse_dot_events(events)]
-    embed = discord.Embed(
-        description="\n".join(lines)[:4000] or strings.COMBAT_ROUND_EMPTY,
-        color=color,
-    )
-    embed.set_footer(
-        text=strings.COMBAT_ROUND.format(round_no=round_no, rounds_limit=rounds_limit)
-    )
-    return embed
+def combat_log_file(
+    result: SimulationResult | DuelResult, title: str
+) -> discord.File:
+    """A File can be sent once: build a new one per message. The BOM tells
+    clients it's UTF-8, or some show the Chinese as garbage."""
+    data = combat_log_text(result, title).encode("utf-8-sig")
+    return discord.File(io.BytesIO(data), filename=strings.COMBAT_LOG_FILENAME)
 
 
 def _signed_delta(value: int) -> str:
@@ -466,18 +573,20 @@ def settlement_embeds(
     """Paged settlement (players sorted by dealt+taken desc, ``per_page`` per
     embed) plus ``{discord_id: personal_text}`` for the ephemeral my-result
     button."""
-    pack_name = "、".join(m.name for m in result.mobs)  # dupes and all
+    if report.boss is not None:
+        color = BOSS_COLOR  # matches its join post
+    pack_name = "、".join(m.mob.name if m.mob else m.name for m in result.mobs)
     if report.boss is not None and not result.won:
         # Almost no run finishes the boss: report progress, not a defeat.
         title = strings.BOSS_RUN_TITLE.format(
-            mob=pack_name, damage=report.boss_damage, rounds=result.rounds + 1
+            mob=pack_name, damage=report.boss_damage, rounds=result.rounds_fought
         )
     elif result.won:
-        title = strings.SETTLE_WON.format(mob=pack_name, rounds=result.rounds + 1)
+        title = strings.SETTLE_WON.format(mob=pack_name, rounds=result.rounds_fought)
     elif result.rounded_out:
-        title = strings.SETTLE_END.format(mob=pack_name, rounds=result.rounds + 1)
+        title = strings.SETTLE_END.format(mob=pack_name, rounds=result.rounds_fought)
     else:
-        title = strings.SETTLE_LOST.format(mob=pack_name, rounds=result.rounds + 1)
+        title = strings.SETTLE_LOST.format(mob=pack_name, rounds=result.rounds_fought)
     blocks = []
     personal: dict[int, str] = {}
     for line in report.players:
@@ -552,11 +661,7 @@ def boss_embed(
     embed.set_author(name=strings.BOSS_AUTHOR)
     embed.add_field(
         name=strings.BOSS_HP_TITLE,
-        value=strings.BOSS_HP_LINE.format(
-            bar=progress_bar(boss.hp / max(1, boss.max_hp) * 100),
-            hp=boss.hp,
-            max_hp=boss.max_hp,
-        ),
+        value=_boss_hp_line(boss.hp, boss.max_hp),
         inline=False,
     )
     embed.add_field(
@@ -664,6 +769,8 @@ def profile_embed(
             if pw is not None
             else f"-# {strings.NOT_EQUIPPED_TITLE}"
         )
+        if pw is not None and pw.reinforce:
+            label += f"\n{reinforce_stars(pw.reinforce)}"
         embed.add_field(name=f"{strings.WEAPON_HAND_NAMES[slot.value]}", value=label)
     if score is not None:
         embed.add_field(

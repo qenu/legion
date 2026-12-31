@@ -11,8 +11,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import discord
+from loguru import logger as log
 
-from maki.cogs.legion import strings
+from maki.cogs.legion import render, strings
 from maki.cogs.legion.calculator import mastery_erosion_pts
 from maki.cogs.legion.constants import (
     ContentStatus,
@@ -22,6 +23,8 @@ from maki.cogs.legion.constants import (
 )
 from maki.cogs.legion.model.model import GamePatch, Legion, Material, Player, Weapon
 from maki.cogs.legion.simulation import (
+    DuelResult,
+    SimulationResult,
     effective_max_hp,
     effective_max_hp_and_regen,
 )
@@ -109,6 +112,20 @@ class LegionCogBase:
             await interaction.edit_original_response(**kwargs)
         else:
             await interaction.response.edit_message(**kwargs)
+
+    @staticmethod
+    async def _send_with_log(
+        send, result: SimulationResult | DuelResult, embed: discord.Embed, **kwargs
+    ) -> discord.Message:
+        """Send a fight's result with its battle log attached. Without the
+        permission to attach files, the result still goes out alone."""
+        try:
+            return await send(
+                embed=embed, file=render.combat_log_file(result, embed.title), **kwargs
+            )
+        except discord.Forbidden:
+            log.warning("Battle log not attached: missing permission")
+            return await send(embed=embed, **kwargs)
 
     @staticmethod
     async def _defer(interaction: discord.Interaction, ephemeral: bool = False) -> None:

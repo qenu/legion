@@ -317,49 +317,6 @@ class LobbyView(discord.ui.View):
 # --- settlement -------------------------------------------------------------------
 
 
-def _combat_log_button(log_embeds: list[discord.Embed]) -> discord.ui.Button:
-    """戰鬥紀錄: replies to the presser with the fight as EPHEMERAL embeds (one
-    field per round). A single embed sends flat; multiple pages get an ephemeral
-    paginator (its own timeout). No attachment -- avoids client decode issues."""
-    button = discord.ui.Button(
-        label=COMBAT_LOG_BUTTON, style=discord.ButtonStyle.secondary
-    )
-
-    async def callback(interaction: discord.Interaction) -> None:
-        if len(log_embeds) <= 1:
-            await interaction.response.send_message(embed=log_embeds[0], ephemeral=True)
-            return
-        pager = GenericEmbedPaginator(log_embeds, author=interaction.user, timeout=600)
-        await interaction.response.send_message(
-            embed=log_embeds[0], view=pager, ephemeral=True
-        )
-
-    button.callback = callback
-    return button
-
-
-class CombatLogView(discord.ui.View):
-    """Single-page settlement: just the public 戰鬥紀錄 button (the paginator
-    carries its own copy). Times out like the pager and strips itself."""
-
-    def __init__(self, log_embeds: list[discord.Embed]):
-        super().__init__(timeout=600)
-        self.message: discord.Message | None = None
-        self.add_item(_combat_log_button(log_embeds))
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.message is not None:
-            self.message = interaction.message
-        return True  # public message, public button
-
-    async def on_timeout(self) -> None:
-        if self.message is not None:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
-
-
 class DuelConfirmView(_AuthorOnly):
     """開始決鬥 / 取消 under the private preview of a ranked duel."""
 
@@ -438,14 +395,11 @@ class SettlementPaginator(GenericEmbedPaginator):
         self,
         embeds: list[discord.Embed],
         personal: dict[int, str],
-        log_embeds: list[discord.Embed] | None = None,
     ):
         super().__init__(embeds, author=None, timeout=600)
         self.personal = personal
         self.message: discord.Message | None = None
         self.remove_item(self.remove)  # inherited close/delete button
-        if log_embeds:
-            self.add_item(_combat_log_button(log_embeds))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.message is not None:

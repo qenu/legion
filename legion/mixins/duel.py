@@ -8,7 +8,7 @@ from loguru import logger as log
 
 from maki.cogs.legion import render, strings
 from maki.cogs.legion.calculator import rating_change
-from maki.cogs.legion.constants import DUEL_ROUNDS, WeaponSlot
+from maki.cogs.legion.constants import WeaponSlot
 from maki.cogs.legion.mixins.base import LegionCogBase
 from maki.cogs.legion.model.model import Legion, Player
 from maki.cogs.legion.simulation import (
@@ -19,7 +19,7 @@ from maki.cogs.legion.simulation import (
     make_duelist,
 )
 from maki.cogs.legion.utils import add_months
-from maki.cogs.legion.views import CombatLogView, DuelConfirmView, SparView
+from maki.cogs.legion.views import DuelConfirmView, SparView
 
 
 class DuelMixin(LegionCogBase):
@@ -116,19 +116,22 @@ class DuelMixin(LegionCogBase):
             await self._ensure_duel_ready(interaction, player, target)
             return
         embed = render.duel_result_embed(result, scores, self.bot.color)
-        logs = render.combat_log_embeds(result, DUEL_ROUNDS, self.bot.color)
-        if await self._post_duel(interaction, embed, logs) == interaction.channel_id:
+        if await self._post_duel(interaction, embed, result) == interaction.channel_id:
             await interaction.delete_original_response()
         else:  # posted elsewhere: the challenger sees it here too
             await self._edit_tracked(
-                interaction, content=None, embed=embed, view=CombatLogView(logs)
+                interaction,
+                content=None,
+                embed=embed,
+                attachments=[render.combat_log_file(result, embed.title)],
+                view=None,
             )
 
     async def _post_duel(
         self,
         interaction: discord.Interaction,
         embed: discord.Embed,
-        logs: list[discord.Embed],
+        result: DuelResult,
     ) -> int:
         """Post in the legion's appointed channel, or right here if there is
         none or it's locked. Returns the channel id used."""
@@ -138,16 +141,13 @@ class DuelMixin(LegionCogBase):
             if legion.channel_id
             else None
         )
-        view = CombatLogView(logs)
         if channel is not None:
             try:
-                view.message = await channel.send(embed=embed, view=view)
+                await self._send_with_log(channel.send, result, embed)
                 return channel.id
             except discord.HTTPException as exc:
                 log.warning("Duel post failed: {}", exc)
-        view.message = await interaction.followup.send(
-            embed=embed, view=view, wait=True
-        )
+        await self._send_with_log(interaction.followup.send, result, embed)
         return interaction.channel_id
 
     # --- 切磋 ------------------------------------------------------------------
@@ -187,13 +187,13 @@ class DuelMixin(LegionCogBase):
             )
             return
         result = await self._fight(player, target)
+        embed = render.duel_result_embed(result, None, self.bot.color)
         await self._edit_tracked(
             interaction,
             content=None,
-            embed=render.duel_result_embed(result, None, self.bot.color),
-            view=CombatLogView(
-                render.combat_log_embeds(result, DUEL_ROUNDS, self.bot.color)
-            ),
+            embed=embed,
+            attachments=[render.combat_log_file(result, embed.title)],
+            view=None,
         )
 
     async def decline_spar(self, interaction: discord.Interaction) -> None:

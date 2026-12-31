@@ -43,7 +43,6 @@ from maki.cogs.legion.simulation import (
 )
 from maki.cogs.legion.views import (
     CaptchaView,
-    CombatLogView,
     GroundSelectView,
     LobbyView,
     SettlementPaginator,
@@ -358,15 +357,7 @@ class ExpeditionMixin(LegionCogBase):
             return
         await self.dungeons.join(instance, player)  # starter auto-joins
 
-        embed = render.lobby_embed(
-            ground,
-            mobs,
-            is_random,
-            [player.username],
-            expires_at,
-            self.bot.color,
-            boss=boss is not None,
-        )
+        embed = await self._lobby_embed(instance, ground, mobs, [player], boss)
         lobby_view = LobbyView(self, instance.id)
         try:
             message = await channel.send(embed=embed, view=lobby_view)
@@ -392,6 +383,44 @@ class ExpeditionMixin(LegionCogBase):
         self._lobby_tasks[legion.id] = task
         task.add_done_callback(lambda _: self._lobby_tasks.pop(legion.id, None))
 
+    async def _lobby_embed(
+        self,
+        instance: DungeonInstance,
+        ground: HuntingGround,
+        mobs: list[Mob],
+        players: list[Player],
+        boss: LegionBoss | None,
+        fought_from: int | None = None,
+    ) -> discord.Embed:
+        """The join post, for an expedition or a boss run. ``fought_from`` is
+        set once the fight is over: the boss HP it began with."""
+        started = fought_from is not None
+        if boss is None:
+            return render.lobby_embed(
+                ground,
+                mobs,
+                instance.random_ground,
+                [p.username for p in players],
+                instance.expires_at,
+                self.bot.color,
+                started=started,
+            )
+        # A finished run already counts as used; an open lobby doesn't yet.
+        pending = 0 if started else 1
+        party = [
+            (p.username, max(0, await self.bosses.attempts_left(p) - pending))
+            for p in players
+        ]
+        return render.boss_lobby_embed(
+            ground,
+            mobs[0],
+            fought_from if started else boss.hp,
+            boss.max_hp,
+            party,
+            instance.expires_at,
+            started=started,
+        )
+
     async def join_expedition(
         self, interaction: discord.Interaction, instance_id: int
     ) -> None:
@@ -405,7 +434,7 @@ class ExpeditionMixin(LegionCogBase):
         if not await self.ensure_battle_ready(interaction, player):
             return
         instance = await DungeonInstance.get_or_none(id=instance_id).prefetch_related(
-            "ground", "mob"
+            "ground", "mob", "boss"
         )
         if instance is None or instance.status != "active":
             await self._notify(interaction, strings.HUNTING_EXPEDITION_OVER)
@@ -424,20 +453,18 @@ class ExpeditionMixin(LegionCogBase):
         ):
             return
         await self.dungeons.join(instance, player)
-        names = [
-            dp.player.username
+        players = [
+            dp.player
             for dp in await DungeonParticipant.filter(
                 instance=instance
             ).prefetch_related("player")
         ]
-        embed = render.lobby_embed(
+        embed = await self._lobby_embed(
+            instance,
             instance.ground,
             await self.dungeons.instance_mobs(instance),
-            instance.random_ground,
-            names,
-            instance.expires_at,
-            self.bot.color,
-            boss=instance.boss_id is not None,
+            players,
+            instance.boss,
         )
         await self._edit_tracked(interaction, embed=embed)
 
@@ -496,32 +523,27 @@ class ExpeditionMixin(LegionCogBase):
         )
 
         # Flip the lobby's countdown line to "preparation over", then post the
-        # results directly. The full log lives behind a 戰鬥紀錄 button that
-        # replies to each presser with ephemeral, paginated round embeds.
+        # results directly, with the full battle log attached as a text file.
         await message.edit(
-            embed=render.lobby_embed(
+            embed=await self._lobby_embed(
+                instance,
                 instance.ground,
                 mobs,
-                instance.random_ground,
-                [dp.player.username for dp in participants],
-                instance.expires_at,
-                self.bot.color,
-                started=True,
-                boss=instance.boss is not None,
+                [dp.player for dp in participants],
+                instance.boss,
+                fought_from=boss_hp,
             ),
             view=None,
         )
-        log_embeds = render.combat_log_embeds(
-            result, max(s.rounds_limit for s in mob_states), self.bot.color
-        )
         embeds, personal = render.settlement_embeds(report, result, self.bot.color)
         if len(embeds) == 1:
-            view = CombatLogView(log_embeds)
-            view.message = await message.reply(embed=embeds[0], view=view)
+            await self._send_with_log(message.reply, result, embeds[0])
         else:
             # Public pager (shared page state, open to all) + ephemeral
-            # my-result button + the log button.
-            pager = SettlementPaginator(embeds, personal, log_embeds=log_embeds)
-            pager.message = await message.reply(embed=embeds[0], view=pager)
+            # my-result button. Turning pages keeps the attached log.
+            pager = SettlementPaginator(embeds, personal)
+            pager.message = await self._send_with_log(
+                message.reply, result, embeds[0], view=pager
+            )
         if report.boss_killed:
             await self.announce_boss_kill(message.channel, instance.legion, report.boss)

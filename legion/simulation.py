@@ -13,6 +13,8 @@ SettlementService.settle().
 import math
 import random
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from maki.cogs.legion.calculator import (
@@ -204,7 +206,21 @@ class MobState(Combatant):
 class BattleContext:
     tick: int = 0
     round: int = 0  # increments each mob action
+    round_open: bool = True  # someone acted since the last round closed
     dead_player_count: int = 0
+    # round -> every combatant's state at its end (0 = before the fight)
+    snapshots: dict[int, dict[str, "Snapshot"]] = field(default_factory=dict)
+
+
+@dataclass
+class Snapshot:
+    """One combatant at the end of a round, for the battle log."""
+
+    hp: int
+    max_hp: int
+    shield: int
+    stun_rounds: int
+    dots: dict[str, tuple[int, int]]  # flavor -> (stacks, longest rounds left)
 
 
 @dataclass
@@ -216,6 +232,8 @@ class CombatEvent:
     target: str | None = None
     value: int = 0
     detail: str = ""  # skill/passive name
+    absorbed: int = 0  # the part of ``value`` a shield took
+    source: str = ""  # DoT damage: who applied it
 
 
 @dataclass
@@ -227,6 +245,9 @@ class SimulationResult:
     party: list[PlayerState]
     mobs: list[MobState]  # the whole pack (1..MAX_ENCOUNTER_MOBS)
     events: list[CombatEvent]
+    # Rounds as players count them: a fight that ends mid-round includes it.
+    rounds_fought: int = 1
+    snapshots: dict[int, dict[str, Snapshot]] = field(default_factory=dict)
 
     def to_results(self) -> list[ParticipantResult]:
         return [
@@ -637,7 +658,8 @@ def _check_requirements(
             events.append(
                 CombatEvent(
                     tick=ctx.tick,
-                    round=ctx.round + 1,
+                    # Set off by the action that closed a round: same round.
+                    round=ctx.round + ctx.round_open,
                     actor=mob.name,
                     kind="passive",
                     detail=req.passive.skill.name,
@@ -645,13 +667,42 @@ def _check_requirements(
             )
 
 
-def _absorb(target: Combatant, dmg: int) -> None:
+def _label_twins(combatants: Sequence[Combatant]) -> None:
+    """Same-name combatants become "骷髏 A", "骷髏 B": the log goes by name."""
+    counts = Counter(c.name for c in combatants)
+    taken = set(counts)
+    for name, count in counts.items():
+        if count < 2:
+            continue
+        letter = ord("A")
+        for c in [c for c in combatants if c.name == name]:
+            while f"{name} {chr(letter)}" in taken:
+                letter += 1
+            c.name = f"{name} {chr(letter)}"
+            taken.add(c.name)
+
+
+def _snapshot(combatants: Sequence[Combatant]) -> dict[str, Snapshot]:
+    out = {}
+    for c in combatants:
+        dots: dict[str, tuple[int, int]] = {}
+        for dot in c.dots:
+            stacks, left = dots.get(dot.label, (0, 0))
+            dots[dot.label] = (stacks + 1, max(left, dot.rounds_left))
+        out[c.name] = Snapshot(
+            max(0, c.current_hp), c.max_hp, c.shield, c.stun_rounds, dots
+        )
+    return out
+
+
+def _absorb(target: Combatant, dmg: int) -> int:
     """Land ``dmg`` on the target: the shield soaks first, HP takes the rest.
     Damage stats elsewhere still count the FULL amount -- a shield tank
-    absorbing hits earned their top-tank credit."""
+    absorbing hits earned their top-tank credit. Returns the soaked part."""
     absorbed = min(target.shield, dmg)
     target.shield -= absorbed
     target.current_hp = max(0, target.current_hp - (dmg - absorbed))
+    return absorbed
 
 
 def _deal_damage(
@@ -666,7 +717,7 @@ def _deal_damage(
     dmg = max(1, raw - target.def_, round(raw * attacker.pierce))
     if attacker.damage_scale != 1.0:
         dmg = max(1, round(dmg * attacker.damage_scale))
-    _absorb(target, dmg)
+    absorbed = _absorb(target, dmg)
     attacker.damage_dealt += dmg
     target.damage_taken += dmg
     events.append(
@@ -678,6 +729,7 @@ def _deal_damage(
             target=target.name,
             value=dmg,
             detail=detail,
+            absorbed=absorbed,
         )
     )
     if not target.alive:
@@ -945,6 +997,7 @@ def _mob_act(
     # are denominated in completed rounds, so they wear down at the close too.
     # Non-leader pack members just act -- they never touch the clock.
     ctx.round += 1
+    ctx.round_open = False
     for p in party:
         if p.stun_rounds > 0:
             p.stun_rounds -= 1
@@ -964,7 +1017,7 @@ def _dot_hurt(
         dmg = round(dmg * source.damage_scale)
     if dmg <= 0:
         return
-    _absorb(combatant, dmg)
+    absorbed = _absorb(combatant, dmg)
     combatant.damage_taken += dmg
     source.damage_dealt += dmg
     events.append(
@@ -974,6 +1027,8 @@ def _dot_hurt(
             actor=combatant.name,
             kind=kind,
             value=dmg,
+            absorbed=absorbed,
+            source=source.name,
         )
     )
 
@@ -1047,6 +1102,9 @@ def run_simulation(
     ctx = BattleContext()
     events: list[CombatEvent] = []
     rounds_limit = max(m.rounds_limit for m in mobs)
+    everyone = (*party, *mobs)
+    _label_twins(everyone)
+    ctx.snapshots[0] = _snapshot(everyone)
 
     # Everyone enters combat with their cooldowns RUNNING: a cd-N skill first
     # fires after the owner's Nth turn (cd 0 = every turn from the start). No
@@ -1089,6 +1147,7 @@ def run_simulation(
             if isinstance(actor, PlayerState) and actor.stun_rounds > 0:
                 continue  # stunned mid-tick by a mob; gauge kept for later
             actor.gauge -= ATB_THRESHOLD
+            ctx.round_open = True
             if isinstance(actor, MobState):
                 closes_round = actor is leader()
                 if closes_round:
@@ -1147,7 +1206,11 @@ def run_simulation(
                 _player_act(actor, mobs, party, ctx, events, rng)  # type: ignore[arg-type]
             for m in mobs:
                 _check_requirements(m, ctx, events)
+            if not ctx.round_open:
+                ctx.snapshots[ctx.round] = _snapshot(everyone)
 
+    rounds_fought = max(1, ctx.round + ctx.round_open)
+    ctx.snapshots[rounds_fought] = _snapshot(everyone)
     return SimulationResult(
         won=leader() is None,
         ticks=ctx.tick,
@@ -1156,6 +1219,8 @@ def run_simulation(
         party=party,
         mobs=mobs,
         events=events,
+        rounds_fought=rounds_fought,
+        snapshots=ctx.snapshots,
     )
 
 
@@ -1170,6 +1235,7 @@ class DuelResult:
     fighters: tuple[PlayerState, PlayerState]
     events: list[CombatEvent]
     forms: tuple[int, int] = (100, 100)  # each one's damage roll, percent
+    snapshots: dict[int, dict[str, Snapshot]] = field(default_factory=dict)
 
 
 def make_duelist(state: PlayerState) -> PlayerState:
@@ -1225,6 +1291,8 @@ def run_duel(
     ctx = BattleContext()
     events: list[CombatEvent] = []
     pair = (first, second)
+    _label_twins(pair)
+    ctx.snapshots[0] = _snapshot(pair)
     for fighter in pair:
         for loaded in fighter.skills:
             fighter.cooldowns.setdefault(loaded.skill.id, loaded.cooldown)
@@ -1268,8 +1336,18 @@ def run_duel(
                 if fighter.dots:
                     _apply_dots(fighter, ctx, events, rng)
             ctx.round += 1
+            ctx.snapshots[ctx.round] = _snapshot(pair)
 
+    if not (first.alive and second.alive):  # a knockout ends its round early
+        ctx.snapshots[events[-1].round] = _snapshot(pair)
     timed_out = first.alive and second.alive
     a, b = first.hp_ratio, second.hp_ratio
     winner = None if a == b or not (first.alive or second.alive) else int(b > a)
-    return DuelResult(winner, max(1, ctx.round), timed_out, pair, events)
+    return DuelResult(
+        winner,
+        max(1, ctx.round),
+        timed_out,
+        pair,
+        events,
+        snapshots=ctx.snapshots,
+    )
