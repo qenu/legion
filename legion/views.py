@@ -16,6 +16,7 @@ from maki.cogs.legion.constants import (
     CAPTCHA_TIMEOUT_SECONDS,
     CRAFT_BATCH_STEP,
     LOBBY_SECONDS,
+    SPAR_ACCEPT_SECONDS,
     MASTERY_KIND_LIFE,
     MASTERY_KIND_WEAPONS,
 )
@@ -359,6 +360,74 @@ class CombatLogView(discord.ui.View):
                 pass
 
 
+class DuelConfirmView(_AuthorOnly):
+    """開始決鬥 / 取消 under the private preview of a ranked duel."""
+
+    def __init__(self, cog: "LegionCog", author_id: int, target_discord_id: int):
+        super().__init__(author_id=author_id)
+        self.cog = cog
+        self.target_discord_id = target_discord_id
+
+    @discord.ui.button(label=DUEL_START, style=discord.ButtonStyle.danger)
+    async def start(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        self.stop()
+        await self.cog.start_duel(interaction, self.target_discord_id)
+
+    @discord.ui.button(label=DUEL_CANCEL, style=discord.ButtonStyle.secondary)
+    async def cancel(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        self.stop()
+        await interaction.response.defer()
+        await interaction.delete_original_response()
+
+
+class SparView(discord.ui.View):
+    """A public spar invitation; only the invited player can answer."""
+
+    def __init__(self, cog: "LegionCog", challenger_id: int, target_id: int):
+        super().__init__(timeout=SPAR_ACCEPT_SECONDS)
+        self.cog = cog
+        self.challenger_id = challenger_id
+        self.target_id = target_id
+        self.message: discord.Message | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.target_id:
+            return True
+        await interaction.response.send_message(
+            interaction_error["InteractionNotAuthor"], ephemeral=True
+        )
+        return False
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(content=SPAR_EXPIRED, view=None)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label=SPAR_ACCEPT, style=discord.ButtonStyle.success)
+    async def accept(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.is_finished():
+            return
+        self.stop()
+        await self.cog.accept_spar(interaction, self.challenger_id)
+
+    @discord.ui.button(label=SPAR_DECLINE, style=discord.ButtonStyle.secondary)
+    async def decline(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.is_finished():
+            return
+        self.stop()
+        await self.cog.decline_spar(interaction)
+
+
 class SettlementPaginator(GenericEmbedPaginator):
     """Public settlement pages: open to EVERYONE (shared page state), no
     close button (nobody should delete the legion's battle record), plus a
@@ -431,6 +500,7 @@ class LegionView(_AuthorOnly):
             self.upgrade.custom_id,
             self.daily_supply.custom_id,
             self.donate.custom_id,
+            self.duel_ranking.custom_id,
         }
         if interaction.data and interaction.data.get("custom_id") in open_buttons:
             return True
@@ -465,6 +535,14 @@ class LegionView(_AuthorOnly):
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await self.cog.press_daily_supply(interaction, self.legion)
+
+    @discord.ui.button(
+        label=DUEL_RANKING_TITLE, style=discord.ButtonStyle.secondary, row=1
+    )
+    async def duel_ranking(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.show_duel_ranking(interaction, self.legion)
 
     @discord.ui.button(
         label=LEGION_SETTINGS_TITLE,
@@ -749,6 +827,12 @@ class ProfileView(_AuthorOnly):
         button.callback = callback
         return button
 
+    @discord.ui.button(label=EQUIP_TITLE, style=discord.ButtonStyle.primary)
+    async def equipment(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.show_equipment(interaction, self.player, fresh=True)
+
     @discord.ui.button(label=INVENTORY_TITLE, style=discord.ButtonStyle.primary)
     async def inventory(
         self, interaction: discord.Interaction, button: discord.ui.Button
@@ -804,141 +888,232 @@ class LegionMasteryView(_AuthorOnly):
         await self.cog.show_profile(interaction, self.player, edit=True)
 
 
-KIND_WEAPONS = "weapons"
-KIND_CONSUMABLES = "consumables"
+def _weapon_options(weapons: list[PlayerWeapon]) -> list[PlayerWeapon]:
+    """Discord shows 25 choices at most: worn ones first, then the strongest."""
+    return sorted(
+        weapons,
+        key=lambda w: (w.in_use, w.reinforce, mutation_average(w.mutations or {})),
+        reverse=True,
+    )
 
 
-class InventoryHomeView(_AuthorOnly):
-    """Layer 1: //category picker (weapons / consumables) + return to profile."""
-
-    def __init__(self, cog: "LegionCog", author_id: int, player: Player):
-        super().__init__(author_id=author_id)
-        self.cog = cog
-        self.player = player
-        select = discord.ui.Select(
-            placeholder=INVENTORY_CATEGORY_PICK,
-            options=[
-                discord.SelectOption(
-                    label=INVENTORY_WEAPONS_TITLE,
-                    value=KIND_WEAPONS,
-                    description=INVENTORY_CATEGORY_WEAPONS_DESC,
-                ),
-                discord.SelectOption(
-                    label=INVENTORY_CONSUMABLE_DESC,
-                    value=KIND_CONSUMABLES,
-                    description=INVENTORY_CATEGORY_CONSUMABLES_DESC,
-                ),
-            ],
-        )
-
-        async def callback(interaction: discord.Interaction) -> None:
-            await self.cog.show_inventory_category(
-                interaction, self.player, select.values[0]
-            )
-
-        select.callback = callback
-        self.add_item(select)
-
-    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary, row=2)
-    async def back(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ) -> None:
-        await self.cog.show_profile(interaction, self.player, edit=True)
-
-
-class InventoryCategoryView(_AuthorOnly):
-    """Layer 2: one category's items in a select, Use (+ Dismantle for
-    weapons), Return to the inventory home."""
+class InventoryView(_AuthorOnly):
+    """The bag: a select straight onto the consumables. 使用 appears once one
+    is picked, and a pick stays after use while any are left."""
 
     def __init__(
         self,
         cog: "LegionCog",
         author_id: int,
         player: Player,
-        kind: str,
-        weapons: list[PlayerWeapon] | None = None,
-        consumables: list | None = None,
-        used_id: int | None = None,
+        consumables: list,  # PlayerMaterial with material prefetched
+        selected: int | None = None,
     ):
         super().__init__(author_id=author_id)
         self.cog = cog
         self.player = player
-        self.kind = kind
-        self.selected: str | None = None
-        if kind == KIND_WEAPONS:
-            options = [
-                discord.SelectOption(
-                    label=render.weapon_display(w, plain=True),
-                    value=f"w:{w.id}",
-                    description=(
-                        (INVENTORY_MAIN if w.weapon.main_weapon else INVENTORY_SUB)
-                        + (f" ({INVENTORY_EQUIPPED})" if w.equipped_slot else "")
-                    ),
-                )
-                for w in (weapons or [])[:25]
-            ]
-        else:
-            options = [
+        self.selected = selected
+        if selected is None:
+            self.remove_item(self.use)
+        if not consumables:
+            return
+        select = discord.ui.Select(
+            placeholder=INVENTORY_CHOOSE,
+            options=[
                 discord.SelectOption(
                     label=INVENTORY_CONSUMABLE_NAME.format(
                         material=s.material.name, qty=s.quantity
                     ),
-                    value=f"m:{s.material_id}",
+                    value=str(s.material_id),
                     emoji="🧪",
-                    description=INVENTORY_CONSUMABLE_DESC,
-                    # Just used and still in stock: stays picked, so the next
-                    # one is a single press.
-                    default=s.material_id == used_id,
+                    description=" · ".join(render.material_effect_lines(s.material))[
+                        :100
+                    ]
+                    or None,
+                    default=s.material_id == selected,
                 )
-                for s in (consumables or [])[:25]
-            ]
-            self.selected = next((o.value for o in options if o.default), None)
-        if options:
-            select = discord.ui.Select(
-                placeholder=INVENTORY_CHOOSE, options=options
+                for s in consumables[:25]
+            ],
+            row=0,
+        )
+
+        async def callback(interaction: discord.Interaction) -> None:
+            await self.cog.show_inventory(
+                interaction, self.player, selected=int(select.values[0])
             )
 
-            async def callback(interaction: discord.Interaction) -> None:
-                self.selected = select.values[0]
-                if self.selected.startswith("w:"):
-                    # weapons: selection opens the detail layer
-                    await self.cog.show_weapon_detail(
-                        interaction, self.player, int(self.selected[2:])
-                    )
-                    return
-                for option in select.options:
-                    option.default = option.value == self.selected
-                self.use.disabled = False
-                await interaction.response.edit_message(view=self)
+        select.callback = callback
+        self.add_item(select)
 
-            select.callback = callback
-            self.add_item(select)
-        self.use.disabled = self.selected is None
-        self.dismantle.disabled = True
-        if kind == KIND_WEAPONS:
-            # use/dismantle live on the weapon DETAIL layer now
-            self.remove_item(self.use)
-            self.remove_item(self.dismantle)
-        else:
-            self.remove_item(self.dismantle)
-
-    @discord.ui.button(label=INVENTORY_USE, style=discord.ButtonStyle.green, row=2)
+    @discord.ui.button(label=INVENTORY_USE, style=discord.ButtonStyle.green, row=1)
     async def use(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
         await self.cog.press_use(interaction, self.player, self.selected)
 
-    @discord.ui.button(label=INVENTORY_DISMANTLE, style=discord.ButtonStyle.gray, row=2)
-    async def dismantle(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ) -> None:
-        await self.cog.press_dismantle(interaction, self.player, self.selected)
-
-    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary, row=2)
+    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary, row=1)
     async def back(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        await self.cog.show_inventory(interaction, self.player)
+        await self.cog.show_profile(interaction, self.player, edit=True)
+
+
+class WeaponListView(_AuthorOnly):
+    """Every owned weapon; picking one opens its page (reinforce, dismantle)."""
+
+    def __init__(
+        self,
+        cog: "LegionCog",
+        author_id: int,
+        player: Player,
+        weapons: list[PlayerWeapon],
+    ):
+        super().__init__(author_id=author_id)
+        if not weapons:
+            return
+        select = discord.ui.Select(
+            placeholder=EQUIP_PICK,
+            options=[
+                discord.SelectOption(
+                    label=render.weapon_display(w, plain=True),
+                    value=str(w.id),
+                    description=(
+                        (INVENTORY_MAIN if w.weapon.main_weapon else INVENTORY_SUB)
+                        + (f" ({INVENTORY_EQUIPPED})" if w.equipped_slot else "")
+                        + (f" ({LOADOUT_DUEL})" if w.duel_slot else "")
+                    ),
+                )
+                for w in _weapon_options(weapons)[:25]
+            ],
+        )
+
+        async def callback(interaction: discord.Interaction) -> None:
+            await cog.show_weapon_detail(interaction, player, int(select.values[0]))
+
+        select.callback = callback
+        self.add_item(select)
+
+
+class EquipmentView(discord.ui.LayoutView):
+    """The equipment screen (components v2): loadout select, then per hand a
+    weapon select over that weapon's skills, then the summed stats. It lives in
+    its own message, because a v2 message can't turn back into an embed one."""
+
+    SAME = "same"  # duel hand: follow the expedition loadout
+
+    def __init__(
+        self,
+        cog: "LegionCog",
+        author_id: int,
+        player: Player,
+        duel: bool,
+        hands: list[tuple[str, list[PlayerWeapon], str]],  # (slot, choices, text)
+        stats_text: str,
+        color: discord.Colour,
+    ):
+        super().__init__(timeout=180)
+        self.cog = cog
+        self.author_id = author_id
+        self.player = player
+        self.duel = duel
+        self.message: discord.Message | None = None
+
+        loadout = discord.ui.Select(
+            options=[
+                discord.SelectOption(
+                    label=LOADOUT_EXPEDITION, value="expedition", default=not duel
+                ),
+                discord.SelectOption(label=LOADOUT_DUEL, value="duel", default=duel),
+            ]
+        )
+
+        async def on_loadout(interaction: discord.Interaction) -> None:
+            await cog.show_equipment(
+                interaction, player, duel=loadout.values[0] == "duel"
+            )
+
+        loadout.callback = on_loadout
+        box = discord.ui.Container(accent_colour=color)
+        box.add_item(discord.ui.ActionRow(loadout))
+        for slot, weapons, text in hands:
+            box.add_item(discord.ui.Separator())
+            box.add_item(discord.ui.TextDisplay(f"### {EQUIP_HANDS[slot]}"))
+            box.add_item(discord.ui.ActionRow(self._hand_select(slot, weapons)))
+            box.add_item(discord.ui.TextDisplay(text))
+        box.add_item(discord.ui.Separator())
+        box.add_item(discord.ui.TextDisplay(stats_text))
+        self.add_item(box)
+
+        manage = discord.ui.Button(
+            label=EQUIP_MANAGE, style=discord.ButtonStyle.secondary
+        )
+
+        async def on_manage(interaction: discord.Interaction) -> None:
+            await cog.show_weapons(interaction, player, fresh=True)
+
+        manage.callback = on_manage
+        self.add_item(discord.ui.ActionRow(manage))
+
+    def _hand_select(
+        self, slot: str, weapons: list[PlayerWeapon]
+    ) -> discord.ui.Select:
+        def worn(w: PlayerWeapon) -> bool:
+            return (w.duel_slot if self.duel else w.equipped_slot) is not None
+
+        options = [
+            discord.SelectOption(
+                label=render.weapon_display(w, plain=True),
+                value=str(w.id),
+                description=f"{w.weapon.category.name} · "
+                + INVENTORY_POTENTIAL.format(pct=mutation_average(w.mutations or {})),
+                default=worn(w),
+            )
+            for w in _weapon_options(weapons)
+        ]
+        if self.duel:
+            options.insert(
+                0,
+                discord.SelectOption(
+                    label=EQUIP_SAME,
+                    value=self.SAME,
+                    default=not any(o.default for o in options),
+                ),
+            )
+        select = discord.ui.Select(
+            placeholder=EQUIP_PICK,
+            options=options[:25]
+            or [discord.SelectOption(label=INVENTORY_EMPTY, value=self.SAME)],
+            disabled=not options,
+        )
+
+        async def callback(interaction: discord.Interaction) -> None:
+            picked = select.values[0]
+            await self.cog.press_equip_hand(
+                interaction,
+                self.player,
+                slot,
+                None if picked == self.SAME else int(picked),
+                self.duel,
+            )
+
+        select.callback = callback
+        return select
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.message is not None:
+            self.message = interaction.message
+        return interaction.user.id == self.author_id
+
+    async def on_timeout(self) -> None:
+        # A v2 message is nothing but its view: gray it out, don't strip it.
+        for item in self.walk_children():
+            if isinstance(item, (discord.ui.Select, discord.ui.Button)):
+                item.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
 
 
 class WeaponDetailView(_AuthorOnly):
@@ -960,7 +1135,7 @@ class WeaponDetailView(_AuthorOnly):
         if not can_reinforce:
             self.remove_item(self.reinforce)
 
-    @discord.ui.button(label=INVENTORY_USE, style=discord.ButtonStyle.green)
+    @discord.ui.button(label=EQUIP_TITLE, style=discord.ButtonStyle.green)
     async def use(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
@@ -982,7 +1157,7 @@ class WeaponDetailView(_AuthorOnly):
     async def back(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        await self.cog.show_inventory_category(interaction, self.player, KIND_WEAPONS)
+        await self.cog.show_weapons(interaction, self.player)
 
 
 class ReinforceView(_AuthorOnly):

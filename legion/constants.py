@@ -180,6 +180,34 @@ BOSS_CLAIM_HOURS = 24
 BOSS_REWARD_SHARDS = 500
 BOSS_TOP_SHOWN = 5  # damage ranking lines on the boss page and kill post
 
+# Player duels: a fixed clock instead of a round leader, since neither side is a
+# mob. HP is multiplied so the first volley doesn't decide the fight.
+DUEL_ROUNDS = 20
+DUEL_TICKS_PER_ROUND = ATB_THRESHOLD // PLAYER_BASE_SPEED  # one base-speed turn
+DUEL_HP_MULTIPLIER = 4
+# Combat is close to deterministic, so each duelist rolls a form for the whole
+# duel: all their damage is scaled by it. Close matches become open, a big gear
+# gap still decides.
+DUEL_FORM_RANGE = (75, 125)  # percent
+# Share of a hit that always gets past DEF in a duel, so flat DEF can't zero out
+# weapons built on many small hits.
+DUEL_PIERCE = 0.5
+# Expeditions reward some builds far more than others, so a duel first rehearses
+# the pairing to see how lopsided it is and keeps only part of the gap (as an
+# exponent: 1 = all of it, 0 = even). The stronger build stays the favourite.
+DUEL_GAP_KEPT = 0.1
+DUEL_REHEARSALS = 4  # fights per measurement
+DUEL_BALANCE_PASSES = 4
+DUEL_COOLDOWN_HOURS = 24  # one ranked duel per player
+DUEL_REMATCH_DAYS = 7  # before challenging the same player again
+SPAR_ACCEPT_SECONDS = 60
+# Elo. The defender didn't choose the fight, so their score moves less.
+RATING_START = 1000
+RATING_K = 32
+RATING_DEFENDER_SHARE = 0.5
+DUEL_TITLE_MIN_DUELS = 5  # duels in a season (either side) to earn a title
+DUEL_RANKING_SHOWN = 10
+
 ADMIN_MATERIAL_MAX = 100_000  # per `admin give` / `admin remove` of a material
 
 # Reinforcement (+1..+10, main-hand weapons only): each try spends shards; a

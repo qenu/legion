@@ -34,9 +34,7 @@ from maki.cogs.legion.model.model import (
     Player,
     PlayerMaterial,
     PlayerWeapon,
-    WeaponActiveSkill,
     WeaponMastery,
-    WeaponPassiveSkill,
 )
 from maki.cogs.legion.simulation import (
     effective_max_hp,
@@ -45,10 +43,7 @@ from maki.cogs.legion.simulation import (
 )
 from maki.cogs.legion.views import (
     DismantleConfirmView,
-    InventoryCategoryView,
-    InventoryHomeView,
-    KIND_CONSUMABLES,
-    KIND_WEAPONS,
+    InventoryView,
     LegionMasteryView,
     ProfileView,
     UseItemView,
@@ -81,7 +76,12 @@ class ProfileMixin(LegionCogBase):
         }
         eff_max = await effective_max_hp(player, legion.level if legion else 0)
         embed = render.profile_embed(
-            player, legion, equipped, self.bot.color, effective_max=eff_max
+            player,
+            legion,
+            equipped,
+            self.bot.color,
+            effective_max=eff_max,
+            standing=await self.duels.standing(player),
         )
         view = ProfileView(self, interaction.user.id, player)
 
@@ -133,7 +133,7 @@ class ProfileMixin(LegionCogBase):
             )
 
         if edit:
-            await self._edit_tracked(interaction, embed=embed, view=view)
+            await self._edit_tracked(interaction, content=None, embed=embed, view=view)
         else:
             await interaction.response.send_message(
                 embed=embed, view=view, ephemeral=True
@@ -143,61 +143,34 @@ class ProfileMixin(LegionCogBase):
     # --- inventory ------------------------------------------------------------
 
     async def show_inventory(
-        self, interaction: discord.Interaction, player: Player
-    ) -> None:
-        """Layer 1: all materials + equipped weapons; category select."""
-        stacks = await PlayerMaterial.filter(
-            player=player, quantity__gt=0
-        ).prefetch_related("material")
-        equipped = await PlayerWeapon.filter(
-            player=player, equipped_slot__isnull=False
-        ).prefetch_related("weapon")
-        await self._edit_tracked(
-            interaction,
-            content=None,
-            embed=render.inventory_home_embed(stacks, equipped, self.bot.color),
-            view=InventoryHomeView(self, interaction.user.id, player),
-        )
-
-    async def show_inventory_category(
         self,
         interaction: discord.Interaction,
         player: Player,
-        kind: str,
         note: str | None = None,
-        used_id: int | None = None,
+        selected: int | None = None,
     ) -> None:
-        """Layer 2: one category's detailed embed + item select. ``used_id`` (a
-        just-consumed material still in stock) stays selected, so a player can
-        chain-heal with one press per potion."""
-        if kind == KIND_WEAPONS:
-            weapons = await PlayerWeapon.filter(player=player).prefetch_related(
-                "weapon__category"
-            )
-            embed = render.inventory_weapons_embed(weapons, self.bot.color)
-            view = InventoryCategoryView(
-                self, interaction.user.id, player, kind, weapons=weapons
-            )
-        else:
-            consumables = await PlayerMaterial.filter(
-                player=player,
-                quantity__gt=0,
-                material__kind__in=[
-                    MaterialKind.FOOD,
-                    MaterialKind.POTION,
-                    MaterialKind.CONSUMABLE,
-                ],
-            ).prefetch_related("material")
-            embed = render.inventory_consumables_embed(consumables, self.bot.color)
-            view = InventoryCategoryView(
+        """The bag, plus what the ``selected`` consumable (material id) does."""
+        await self._defer(interaction)
+        stacks = await PlayerMaterial.filter(
+            player=player, quantity__gt=0
+        ).prefetch_related("material")
+        usable = await self._usable_stacks(player)
+        picked = next((s for s in usable if s.material_id == selected), None)
+        embeds = [render.inventory_embed(stacks, self.bot.color)]
+        if picked is not None:
+            embeds.append(render.item_embed(picked, self.bot.color))
+        await self._edit_tracked(
+            interaction,
+            content=note,
+            embeds=embeds,
+            view=InventoryView(
                 self,
                 interaction.user.id,
                 player,
-                kind,
-                consumables=consumables,
-                used_id=used_id,
-            )
-        await self._edit_tracked(interaction, content=note, embed=embed, view=view)
+                usable,
+                selected=picked.material_id if picked else None,
+            ),
+        )
 
     async def show_mastery(
         self,
@@ -234,25 +207,9 @@ class ProfileMixin(LegionCogBase):
             "weapon__category"
         )
         if pw is None or pw.player_id != player.id:
-            await self.show_inventory_category(interaction, player, KIND_WEAPONS)
+            await self.show_weapons(interaction, player)
             return
-        actives = (
-            await WeaponActiveSkill.filter(
-                weapon=pw.weapon, active_skill__status=ContentStatus.ENABLED
-            )
-            .order_by("tier")
-            .prefetch_related("active_skill")
-        )
-        passives = (
-            await WeaponPassiveSkill.filter(
-                weapon=pw.weapon, passive_skill__status=ContentStatus.ENABLED
-            )
-            .order_by("tier")
-            .prefetch_related("passive_skill")
-        )
-        mastery = await WeaponMastery.get_or_none(
-            player=player, category_id=pw.weapon.category_id
-        )
+        actives, passives, mastery_level = await self._weapon_skills(player, pw)
         await self._edit_tracked(
             interaction,
             content=note,
@@ -260,7 +217,7 @@ class ProfileMixin(LegionCogBase):
                 pw,
                 actives,
                 passives,
-                mastery.level if mastery else 0,
+                mastery_level,
                 self.bot.color,
             ),
             view=WeaponDetailView(
@@ -373,38 +330,16 @@ class ProfileMixin(LegionCogBase):
         await self.show_weapon_detail(interaction, player, pw_id)
 
     async def press_use(
-        self,
-        interaction: discord.Interaction,
-        player: Player,
-        selection: str | None,
+        self, interaction: discord.Interaction, player: Player, material_id: int
     ) -> None:
-        """The unified Use button: weapons equip into their designated hand,
-        consumables get consumed."""
-        if selection is None:
-            await self._notify(interaction, "Pick an item first.")
-            return
         await self._defer(interaction)
         if not await self.ensure_not_afk(interaction, player):
             return
-        kind, _, raw_id = selection.partition(":")
-        if kind == "w":
-            pw = await PlayerWeapon.get_or_none(id=int(raw_id))
-            if pw is None or await self.inventory.equip(player, pw) is None:
-                await self._notify(interaction, "Can't equip that.")
-                return
-            await self.show_inventory_category(interaction, player, KIND_WEAPONS)
-        else:
-            # The view's copy may predate a fight or a loadout change.
-            await player.refresh_from_db()
-            invalidate_player_state(player)
-            material, note = await self._use_consumable(player, int(raw_id))
-            await self.show_inventory_category(
-                interaction,
-                player,
-                KIND_CONSUMABLES,
-                note=note,
-                used_id=int(raw_id),
-            )
+        # The view's copy may predate a fight or a loadout change.
+        await player.refresh_from_db()
+        invalidate_player_state(player)
+        _, note = await self._use_consumable(player, material_id)
+        await self.show_inventory(interaction, player, note=note, selected=material_id)
 
     async def press_dismantle(
         self,
@@ -422,7 +357,7 @@ class ProfileMixin(LegionCogBase):
         if pw is None or pw.player_id != player.id:
             await self._notify(interaction, strings.INVENTORY_CANNOT_DISMANTLE)
             return
-        if pw.equipped_slot is not None:
+        if pw.in_use:
             await self._notify(interaction, strings.INVENTORY_CANNOT_DISMANTLE_EQUIPPED)
             return
         confirm = DismantleConfirmView(self, interaction.user.id, player, pw_id)
@@ -453,7 +388,7 @@ class ProfileMixin(LegionCogBase):
                 view=None,
             )
             return
-        if pw.equipped_slot is not None:
+        if pw.in_use:
             await self._edit_tracked(
                 interaction,
                 content=strings.INVENTORY_CANNOT_DISMANTLE_EQUIPPED,
@@ -479,7 +414,7 @@ class ProfileMixin(LegionCogBase):
             note += " " + strings.INVENTORY_DISMANTLE_RETURNED.format(mats=mats)
         # Refresh the weapons embed WITHOUT the note, then deliver the outcome
         # as its own ephemeral message rather than as content on the embed.
-        await self.show_inventory_category(interaction, player, KIND_WEAPONS)
+        await self.show_weapons(interaction, player)
         await interaction.followup.send(note, ephemeral=True)
 
     # --- consumables ------------------------------------------------------------
@@ -813,7 +748,12 @@ class ProfileMixin(LegionCogBase):
             for slot in (WeaponSlot.MAIN, WeaponSlot.SUB)
         }
         embed = render.profile_embed(
-            target, legion, equipped, self.bot.color, effective_max=eff_max
+            target,
+            legion,
+            equipped,
+            self.bot.color,
+            effective_max=eff_max,
+            standing=await self.duels.standing(target),
         )
         embed.set_author(
             name=strings.SHOWOFF_PROFILE_TITLE.format(name=target.username),

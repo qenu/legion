@@ -35,6 +35,21 @@ def week_start(now: datetime) -> date:
     return now.date() - timedelta(days=now.weekday())
 
 
+def month_start(now: datetime) -> date:
+    """The first day of ``now``'s month (pass UTC): a duel season's name."""
+    return now.date().replace(day=1)
+
+
+def add_months(first: date, months: int) -> date:
+    """``first`` (a month's first day) moved by whole months."""
+    index = first.year * 12 + first.month - 1 + months
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def months_between(start: date, end: date) -> int:
+    return (end.year - start.year) * 12 + end.month - start.month
+
+
 # --- patch timeline ----------------------------------------------------------
 
 

@@ -201,6 +201,7 @@ COMBAT_EVENT = {
     "attack": "**{actor}** 攻擊了 **{target}** 造成 **{value:,}** 點傷害",
     "heal": "**{actor}** 使用 __{detail}__ 治療了 **{target}** ，恢復 **{value:,}** 點生命值",
     "stun": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成了眩暈",
+    "stun_resisted": "**{actor}** 抵抗了 __{detail}__ 的眩暈",
     "stunned": "**{actor}** 眩暈中，無法行動！",
     "bleed": "**{actor}** 對 **{target}** 使用 __{detail}__ 造成流血",
     "bleed_tick": "**{actor}** 受到了 **{value:,}** 點流血傷害",
@@ -252,7 +253,7 @@ INVENTORY_EQUIPPED = "已裝備"
 INVENTORY_MAIN = "主手裝備"
 INVENTORY_SUB = "副手裝備"
 INVENTORY_CHOOSE = "選擇道具"
-INVENTORY_USE = "使用/裝備"
+INVENTORY_USE = "使用"
 EQUIP_TITLE = "裝備"
 INVENTORY_DISMANTLE = "拆解"
 REINFORCE_TITLE = "強化"
@@ -274,11 +275,15 @@ INVENTORY_WEAPON_NAME = "{quality} {weapon}"
 INVENTORY_CONSUMABLE_NAME = "{material}×{qty:,}"
 INVENTORY_CONSUMABLE_DESC = "消耗品"
 INVENTORY_MATERIALS_TITLE = "材料"
-INVENTORY_WEAPONS_TITLE = "武器"
-INVENTORY_EQUIPPED_TITLE = "已裝備"
-INVENTORY_CATEGORY_PICK = "查看武器或消耗品..."
-INVENTORY_CATEGORY_WEAPONS_DESC = "所有持有的武器"
-INVENTORY_CATEGORY_CONSUMABLES_DESC = "所有持有的消耗品"
+# Equipment screen: two loadouts, picked by hand
+LOADOUT_EXPEDITION = "遠征裝備"
+LOADOUT_DUEL = "決鬥裝備"
+EQUIP_HANDS = {"main": "主手武器", "sub": "副手武器"}
+EQUIP_SAME = "與遠征裝備相同"
+EQUIP_PICK = "選擇武器..."
+EQUIP_STATS_TITLE = "裝備總加成"
+EQUIP_STAT = "{name} +{value:,}"
+EQUIP_MANAGE = "裝備欄"
 INVENTORY_EMPTY = "無"
 INVENTORY_POTENTIAL = "潛能 {pct}%"
 INVENTORY_HEAL_EFFECT = "恢復 {value:,} 點生命值"
@@ -581,3 +586,37 @@ BODY_FULL = "<:body_full:1524237765624070384>"
 TAIL_EMPTY = "<:tail_empty:1524237776155967518>"
 TAIL_HALF_FULL = "<:tail_half_full:1524237782258552932>"
 TAIL_FULL = "<:tail_full:1524237777892413571>"
+
+# --- duels ---------------------------------------------------------------------
+
+DUEL_CONTEXT_NAME = "決鬥"
+SPAR_CONTEXT_NAME = "切磋"
+DUEL_CONFIRM = (
+    "要向 **{name}** 發起決鬥嗎？\n"
+    "你的積分 {mine:,} · 對方 {theirs:,}\n"
+    "勝利 {win:+d} · 落敗 {lose:+d}\n"
+    "-# 每 24 小時只能決鬥一次。"
+)
+DUEL_START = "開始決鬥"
+DUEL_CANCEL = "取消"
+SPAR_INVITE = "**{name}** 想與 {target} 切磋！"
+SPAR_ACCEPT = "接受"
+SPAR_DECLINE = "拒絕"
+SPAR_DECLINED = "**{name}** 拒絕了切磋。"
+SPAR_EXPIRED = "切磋邀請已過期。"
+DUEL_WIN_TITLE = "**{winner}** 擊敗了 **{loser}**！"
+DUEL_DRAW_TITLE = "**{a}** 與 **{b}** 平分秋色！"
+DUEL_TIMED_OUT = "回合耗盡，以剩餘生命值判定勝負。"
+DUEL_FIGHTER = "狀態 {form}% · 生命值 {hp}% · 造成傷害 {damage:,}"
+DUEL_SCORE_CHANGE = "積分 {before:,} → {after:,} ({change:+d})"
+DUEL_SCORE_TITLE = "決鬥積分"
+DUEL_SCORE_RANKED = "{score:,}（第 {rank} 名）"
+DUEL_RANKING_TITLE = "決鬥排行"
+DUEL_RANKING_LINE = "{rank}. **{name}** · {score:,}"
+DUEL_SEASON = "本季於 {date} 結束，前三名可獲得稱號（至少 {need} 場決鬥）。"
+DUEL_RANKING_EMPTY = "本季還沒有人決鬥過。"
+DUEL_TITLES = ("鬥神", "鬥王", "鬥士")  # last season's 1st to 3rd
+DUEL_COOLDOWN = "你可以在 <t:{ts}:R> 再次決鬥。"
+DUEL_REMATCH = "七天內不能重複挑戰同一位對手。"
+DUEL_SELF = "不能挑戰自己。"
+DUEL_NO_WEAPON = "雙方都需要裝備主手武器。"

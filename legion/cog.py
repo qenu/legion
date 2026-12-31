@@ -8,6 +8,8 @@ orchestration lives in its mixin (maki/cogs/legion/mixins/):
   * BossMixin        -- the weekly legion boss and its claim button
   * LegionPanelMixin -- /legion home, upgrade, donate, members, settings
   * ProfileMixin     -- /profile, inventory, mastery, item use (incl. on others)
+  * EquipmentMixin   -- expedition/duel loadouts and the weapon list
+  * DuelMixin        -- ranked duels, sparring, the duel ranking
   * GatherMixin      -- /gatherer AFK sessions
   * CraftMixin       -- /craft forge + cook/brew workstations
   * AdminMixin       -- owner console + the staged patch workflow
@@ -29,6 +31,8 @@ from maki.cogs.legion.mixins import (
     AdminMixin,
     BossMixin,
     CraftMixin,
+    DuelMixin,
+    EquipmentMixin,
     ExpeditionMixin,
     FREEZE_FLAG_KEY,
     GatherMixin,
@@ -40,6 +44,7 @@ from maki.cogs.legion.model.model import GamePatch
 from maki.cogs.legion.model.repository import (
     ActivityRepo,
     BossRepo,
+    DuelRepo,
     DungeonRepo,
     InventoryRepo,
     LegionRepo,
@@ -57,6 +62,8 @@ class LegionCog(
     BossMixin,
     LegionPanelMixin,
     ProfileMixin,
+    EquipmentMixin,
+    DuelMixin,
     GatherMixin,
     CraftMixin,
     AdminMixin,
@@ -71,6 +78,7 @@ class LegionCog(
         self.activities = ActivityRepo()
         self.dungeons = DungeonRepo()
         self.bosses = BossRepo()
+        self.duels = DuelRepo()
         self.settlement = SettlementService(
             self.dungeons, self.masteries, self.inventory, self.legions, self.bosses
         )
@@ -101,10 +109,18 @@ class LegionCog(
             name=strings.CHECK_PROFILE_CONTEXT_NAME,
             callback=self.showoff_profile_context,
         )
+        self._duel_menu = app_commands.ContextMenu(
+            name=strings.DUEL_CONTEXT_NAME, callback=self.duel_context
+        )
+        self._spar_menu = app_commands.ContextMenu(
+            name=strings.SPAR_CONTEXT_NAME, callback=self.spar_context
+        )
 
     async def cog_load(self) -> None:
         self.bot.tree.add_command(self._use_item_menu)
         self.bot.tree.add_command(self._showoff_profile_menu)
+        self.bot.tree.add_command(self._duel_menu)
+        self.bot.tree.add_command(self._spar_menu)
         self.bot.add_dynamic_items(BossClaimButton)  # old kill posts keep working
         voided = await self.dungeons.void_all_active()
         if voided:
@@ -124,6 +140,8 @@ class LegionCog(
         self.bot.tree.remove_command(
             self._showoff_profile_menu.name, type=discord.AppCommandType.user
         )
+        for menu in (self._duel_menu, self._spar_menu):
+            self.bot.tree.remove_command(menu.name, type=discord.AppCommandType.user)
         # Graceful shutdown: lobbies are droppable (boot voids them), but an
         # in-flight replay narrates already-settled rewards -- let it finish.
         for task in self._lobby_tasks.values():

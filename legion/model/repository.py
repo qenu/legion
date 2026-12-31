@@ -6,7 +6,7 @@ in its ``__init__``.
 """
 
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from tortoise.expressions import Q
 from tortoise.transactions import in_transaction
@@ -15,18 +15,25 @@ from maki.cogs.legion.calculator import (
     MasteryGrant,
     apply_mastery_drain,
     apply_mastery_gain,
+    carried_rating,
     carry_bonus,
     drainable_exp,
     get_regen_rate,
     legion_upgrade_qty,
     legion_level_cost,
     quality_from_mutations,
+    rating_change,
     reinforce_tries,
     roll_mutations,
     upgrade_ready,
     zero_sum_pts,
 )
-from maki.cogs.legion.utils import week_start
+from maki.cogs.legion.utils import (
+    add_months,
+    month_start,
+    months_between,
+    week_start,
+)
 from maki.cogs.legion.constants import (
     REINFORCE_MAX,
     REINFORCE_SHARD_KEY,
@@ -50,9 +57,16 @@ from maki.cogs.legion.constants import (
     WeaponQuality,
     WeaponSlot,
     BOSS_ATTEMPTS_PER_DAY,
+    DUEL_COOLDOWN_HOURS,
+    DUEL_REMATCH_DAYS,
+    DUEL_TITLE_MIN_DUELS,
+    RATING_DEFENDER_SHARE,
+    RATING_START,
 )
 from maki.cogs.legion.model.model import (
     BossClaim,
+    Duel,
+    DuelRating,
     DungeonInstance,
     DungeonParticipant,
     GamePatch,
@@ -438,7 +452,7 @@ class InventoryRepo:
     async def base_candidates(self, player: Player, recipe: Recipe) -> list[PlayerWeapon]:
         """The player's unequipped copies of the weapon ``recipe`` consumes."""
         return await PlayerWeapon.filter(
-            player=player, weapon_id=recipe.base_weapon_id, equipped_slot__isnull=True
+            player=player, weapon_id=recipe.base_weapon_id, equipped_slot__isnull=True, duel_slot__isnull=True
         ).prefetch_related("weapon")
 
     async def take_weapon(self, player: Player, pw_id: int) -> bool:
@@ -447,7 +461,7 @@ class InventoryRepo:
         check, so a weapon can never be spent twice."""
         return bool(
             await PlayerWeapon.filter(
-                id=pw_id, player=player, equipped_slot__isnull=True
+                id=pw_id, player=player, equipped_slot__isnull=True, duel_slot__isnull=True
             ).delete()
         )
 
@@ -471,7 +485,7 @@ class InventoryRepo:
                     id=base_id or 0,
                     player=player,
                     weapon_id=recipe.base_weapon_id,
-                    equipped_slot__isnull=True,
+                    equipped_slot__isnull=True, duel_slot__isnull=True,
                 ).first()
                 if base is None:
                     return None, "base"
@@ -527,26 +541,34 @@ class InventoryRepo:
         ).prefetch_related("weapon__category")
 
     async def equip(
-        self, player: Player, player_weapon: PlayerWeapon
+        self, player: Player, player_weapon: PlayerWeapon, duel: bool = False
     ) -> WeaponSlot | None:
         """Equip an owned instance into ITS designated slot (main-hand
-        weapons -> MAIN, others -> SUB), unequipping whatever held that slot.
-        Returns the slot used, or None if not the owner."""
+        weapons -> MAIN, others -> SUB) of the expedition or ``duel`` loadout,
+        unequipping whatever held that slot. Returns the slot used, or None if
+        not the owner."""
         if player_weapon.player_id != player.id:
             return None
         weapon = await player_weapon.weapon
         slot = WeaponSlot.MAIN if weapon.main_weapon else WeaponSlot.SUB
+        column = "duel_slot" if duel else "equipped_slot"
         async with in_transaction():
-            await PlayerWeapon.filter(player=player, equipped_slot=slot).update(
-                equipped_slot=None
+            # One loadout change at a time per player.
+            await Player.filter(id=player.id).select_for_update().first()
+            await PlayerWeapon.filter(player=player, **{column: slot}).update(
+                **{column: None}
             )
-            player_weapon.equipped_slot = slot
-            await player_weapon.save(update_fields=["equipped_slot"])
+            setattr(player_weapon, column, slot)
+            await player_weapon.save(update_fields=[column])
             # Loadout changed: drop the per-command player-state memo
             # (simulation.cached_player_state) so stale max HP/passives
             # can't be read later in the same command.
             player.__dict__.pop(SIM_STATE_CACHE_ATTR, None)
             return slot
+
+    async def clear_duel_slot(self, player: Player, slot: WeaponSlot) -> None:
+        """Back to dueling with the expedition weapon in this hand."""
+        await PlayerWeapon.filter(player=player, duel_slot=slot).update(duel_slot=None)
 
     async def dismantle_salvage(
         self, player: Player, weapon: Weapon, rng: random.Random | None = None
@@ -1043,6 +1065,100 @@ class BossRepo:
             if created:
                 await inventory.add_material(player, material, qty)
             return created
+
+
+class DuelRepo:
+    """Ranked duels: limits, seasonal scores, rankings and titles. Seasons roll
+    over by themselves: nothing runs at month end, last month is just read."""
+
+    @staticmethod
+    def season() -> date:
+        return month_start(datetime.now(timezone.utc))
+
+    async def score(self, player: Player) -> int:
+        row = await DuelRating.filter(player=player).order_by("-season").first()
+        if row is None:
+            return RATING_START
+        return carried_rating(row.rating, months_between(row.season, self.season()))
+
+    async def ranking(self, legion_id: int, season: date) -> list[DuelRating]:
+        """Everyone in this legion's ranking that season, best first."""
+        return (
+            await DuelRating.filter(legion_id=legion_id, season=season, duels__gt=0)
+            .order_by("-rating", "-duels", "id")
+            .prefetch_related("player")
+        )
+
+    async def titles(self, legion_id: int) -> dict[int, int]:
+        """``{player id: place}`` (0 = first) for last season's title holders."""
+        rows = await self.ranking(legion_id, add_months(self.season(), -1))
+        earned = [r for r in rows if r.duels >= DUEL_TITLE_MIN_DUELS]
+        return {r.player_id: i for i, r in enumerate(earned[:3])}
+
+    async def standing(self, player: Player) -> tuple[int, int | None, int | None]:
+        """``(score, rank this season, title place)`` for the profile."""
+        season = self.season()
+        rank = title = None
+        now = await DuelRating.get_or_none(player=player, season=season)
+        if now is not None and now.legion_id is not None:
+            ids = [r.player_id for r in await self.ranking(now.legion_id, season)]
+            rank = ids.index(player.id) + 1 if player.id in ids else None
+        last = await DuelRating.get_or_none(
+            player=player, season=add_months(season, -1)
+        )
+        if last is not None and last.legion_id is not None:
+            title = (await self.titles(last.legion_id)).get(player.id)
+        return await self.score(player), rank, title
+
+    async def ready_at(self, player: Player) -> datetime | None:
+        """When the player may duel again; None = now."""
+        last = await Duel.filter(challenger=player).order_by("-created_at").first()
+        if last is None:
+            return None
+        ready = last.created_at + timedelta(hours=DUEL_COOLDOWN_HOURS)
+        return ready if ready > datetime.now(timezone.utc) else None
+
+    async def rematch_blocked(self, player: Player, target: Player) -> bool:
+        since = datetime.now(timezone.utc) - timedelta(days=DUEL_REMATCH_DAYS)
+        return await Duel.filter(
+            challenger=player, defender=target, created_at__gt=since
+        ).exists()
+
+    async def settle(
+        self, player: Player, target: Player, winner: int | None
+    ) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        """Record a finished duel and move both scores. ``((before, change),
+        (before, change))``, challenger first; None if the challenger already
+        used up their duel (double press), and then nothing counts."""
+        async with in_transaction():
+            # Lock both, always in the same order.
+            await Player.filter(id__in=[player.id, target.id]).order_by(
+                "id"
+            ).select_for_update()
+            if await self.ready_at(player) or await self.rematch_blocked(
+                player, target
+            ):
+                return None
+            before = await self.score(player), await self.score(target)
+            points = 0.5 if winner is None else float(winner == 0)
+            gain = rating_change(before[0], before[1], points)
+            changes = gain, -round(gain * RATING_DEFENDER_SHARE)
+            for who, old, change in zip((player, target), before, changes):
+                row, _ = await DuelRating.get_or_create(
+                    player=who, season=self.season(), defaults={"rating": old}
+                )
+                row.rating = old + change
+                row.duels += 1
+                row.legion_id = who.legion_id
+                await row.save(update_fields=["rating", "duels", "legion_id"])
+            await Duel.create(
+                challenger=player,
+                defender=target,
+                won=None if winner is None else winner == 0,
+                challenger_change=changes[0],
+                defender_change=changes[1],
+            )
+            return (before[0], changes[0]), (before[1], changes[1])
 
 
 class SystemRepo:

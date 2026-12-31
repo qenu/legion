@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Sequence
 
 from maki.cogs.legion.constants import (
+    RATING_K,
+    RATING_START,
     BUFF_SLOTS,
     CRAFT_DOUBLE_CHANCE_PER_LEVEL,
     CRAFT_MASTERY_PTS_BASE,
@@ -497,3 +499,18 @@ def gather_payout_chunks(elapsed_minutes: int, gather_level: int) -> tuple[int, 
     counted = min(elapsed_minutes, bag_hours(gather_level) * 60)
     chunks = counted // GATHER_CHUNK_MINUTES
     return chunks, chunks * GATHER_MASTERY_PER_CHUNK
+
+
+# --- duel rating -------------------------------------------------------------
+
+
+def rating_change(mine: int, theirs: int, score: float) -> int:
+    """Elo points the challenger gains (``score``: 1 win, 0.5 draw, 0 loss)."""
+    expected = 1 / (1 + 10 ** ((theirs - mine) / 400))
+    return round(RATING_K * (score - expected))
+
+
+def carried_rating(rating: int, seasons: int) -> int:
+    """A score brought into a season ``seasons`` later: each season boundary
+    moves it halfway back to the start."""
+    return RATING_START + round((rating - RATING_START) / 2**seasons)

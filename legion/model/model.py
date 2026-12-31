@@ -414,6 +414,46 @@ class BossClaim(Model):
         return f"BossClaim(Boss: {self.boss_id}, Player: {self.player_id})"
 
 
+class DuelRating(Model):
+    """A player's duel score for one season (a UTC month). Past seasons stay as
+    they ended: titles and the next starting score are read from them."""
+
+    id = fields.IntField(pk=True)
+    player = fields.ForeignKeyField("legion.Player", related_name="duel_ratings")
+    # Whose ranking it counts in: the player's legion at their latest duel.
+    legion = fields.ForeignKeyField(
+        "legion.Legion", related_name="duel_ratings", null=True, on_delete=fields.SET_NULL
+    )
+    season = fields.DateField()
+    rating = fields.IntField()
+    duels = fields.IntField(default=0)
+
+    class Meta:  # type: ignore
+        table = "duel_ratings"
+        unique_together = ("player", "season")
+
+    def __str__(self) -> str:
+        return f"DuelRating(Player: {self.player_id}, {self.season}: {self.rating})"
+
+
+class Duel(Model):
+    """One ranked duel. Sparring isn't recorded."""
+
+    id = fields.IntField(pk=True)
+    challenger = fields.ForeignKeyField("legion.Player", related_name="duels_started")
+    defender = fields.ForeignKeyField("legion.Player", related_name="duels_received")
+    won = fields.BooleanField(null=True)  # by the challenger; null = draw
+    challenger_change = fields.IntField()
+    defender_change = fields.IntField()
+    created_at = fields.DatetimeField(auto_now_add=True)
+
+    class Meta:  # type: ignore
+        table = "duels"
+
+    def __str__(self) -> str:
+        return f"Duel({self.challenger_id} vs {self.defender_id}, Won: {self.won})"
+
+
 class DungeonInstance(Model):
     """A single expedition run spawned by a legion member.
 
@@ -496,10 +536,18 @@ class PlayerWeapon(Model):
     # null = in bag; unique per (player, slot) -- NULLs are distinct, so any
     # number of unequipped weapons coexist.
     equipped_slot = fields.CharEnumField(WeaponSlot, null=True)
+    # The duel loadout, same idea. null in a slot = duel with the expedition
+    # weapon. One per slot is kept by InventoryRepo.equip, not by the DB.
+    duel_slot = fields.CharEnumField(WeaponSlot, null=True)
 
     class Meta:  # type: ignore
         table = "player_weapons"
         unique_together = ("player", "equipped_slot")
+
+    @property
+    def in_use(self) -> bool:
+        """In either loadout: can't be dismantled or consumed."""
+        return self.equipped_slot is not None or self.duel_slot is not None
 
     def __str__(self) -> str:
         return f"PlayerWeapon(Player: {self.player.discord_id}, Weapon: {self.weapon.name}, Quality: {self.quality})"

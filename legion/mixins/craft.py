@@ -105,7 +105,7 @@ class CraftMixin(LegionCogBase):
         )
         owned_weapons = set(
             await PlayerWeapon.filter(
-                player=player, equipped_slot__isnull=True
+                player=player, equipped_slot__isnull=True, duel_slot__isnull=True
             ).values_list("weapon_id", flat=True)
         )
         entries = []
@@ -265,7 +265,7 @@ class CraftMixin(LegionCogBase):
         if recipe.base_weapon_id is not None:
             # Destructive: name the exact weapon that is about to be spent.
             base = await PlayerWeapon.get_or_none(
-                id=base_id or 0, player=player, equipped_slot__isnull=True
+                id=base_id or 0, player=player, equipped_slot__isnull=True, duel_slot__isnull=True
             ).prefetch_related("weapon")
             if base is None or base.weapon_id != recipe.base_weapon_id:
                 await self._notify(interaction, strings.CRAFT_BASE_MISSING)

@@ -10,6 +10,8 @@ from maki.cogs.legion.mixins.admin import AdminMixin
 from maki.cogs.legion.mixins.base import FREEZE_FLAG_KEY, LegionCogBase
 from maki.cogs.legion.mixins.boss import BossMixin
 from maki.cogs.legion.mixins.craft import CraftMixin
+from maki.cogs.legion.mixins.duel import DuelMixin
+from maki.cogs.legion.mixins.equipment import EquipmentMixin
 from maki.cogs.legion.mixins.expedition import ExpeditionMixin, _CaptchaState
 from maki.cogs.legion.mixins.gather import GatherMixin
 from maki.cogs.legion.mixins.legion_panel import LegionPanelMixin
@@ -19,6 +21,8 @@ __all__ = (
     "AdminMixin",
     "BossMixin",
     "CraftMixin",
+    "DuelMixin",
+    "EquipmentMixin",
     "ExpeditionMixin",
     "FREEZE_FLAG_KEY",
     "GatherMixin",

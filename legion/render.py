@@ -17,6 +17,8 @@ from maki.cogs.legion.calculator import (
     tier_scaled,
 )
 from maki.cogs.legion.constants import (
+    DUEL_RANKING_SHOWN,
+    DUEL_TITLE_MIN_DUELS,
     FORGE_CARRY_MAX,
     BOSS_ATTEMPTS_PER_DAY,
     BOSS_CLAIM_ATTEMPTS,
@@ -39,6 +41,7 @@ from maki.cogs.legion.constants import (
     LOBBY_PLAYERS_SHOWN,
 )
 from maki.cogs.legion.model.model import (
+    DuelRating,
     DungeonInstance,
     GatherSite,
     HuntingGround,
@@ -56,6 +59,7 @@ from maki.cogs.legion.model.model import (
 from maki.cogs.legion.settlement import SettlementReport
 from maki.cogs.legion.simulation import (
     CombatEvent,
+    DuelResult,
     SimulationResult,
     category_bonuses,
 )
@@ -629,11 +633,13 @@ def profile_embed(
     equipped: dict[WeaponSlot, PlayerWeapon | None],
     color: discord.Colour,
     effective_max: int | None = None,
+    standing: tuple[int, int | None, int | None] | None = None,
 ) -> discord.Embed:
     # Effective max (base + legion + equipped passives) is THE displayed max
     # everywhere -- players restore to a true full.
     max_hp = effective_max or player.max_health_points
-    embed = discord.Embed(title=player.username, color=color)
+    score, rank, title = standing or (None, None, None)
+    embed = discord.Embed(title=titled_name(player.username, title), color=color)
     embed.set_author(name=strings.PROFILE_TITLE)
     embed.add_field(
         name=strings.HEALTHPOINT_TITLE,
@@ -659,6 +665,16 @@ def profile_embed(
             else f"-# {strings.NOT_EQUIPPED_TITLE}"
         )
         embed.add_field(name=f"{strings.WEAPON_HAND_NAMES[slot.value]}", value=label)
+    if score is not None:
+        embed.add_field(
+            name=strings.DUEL_SCORE_TITLE,
+            value=(
+                strings.DUEL_SCORE_RANKED.format(score=score, rank=rank)
+                if rank
+                else f"{score:,}"
+            ),
+            inline=False,
+        )
     return embed
 
 
@@ -801,12 +817,10 @@ def reinforce_embed(
     return embed
 
 
-def inventory_home_embed(
-    stacks: list[PlayerMaterial],
-    equipped: list[PlayerWeapon],
-    color: discord.Colour,
+def inventory_embed(
+    stacks: list[PlayerMaterial], color: discord.Colour
 ) -> discord.Embed:
-    """Layer 1: every material stack + only the EQUIPPED weapons."""
+    """The bag: every stack, consumables included."""
     embed = discord.Embed(title=strings.INVENTORY_TITLE, color=color)
     mat_lines = [
         f"**{s.material.name}**{strings.TIMES_EMOJI}{s.quantity:,}"
@@ -827,12 +841,6 @@ def inventory_home_embed(
             value=chunk,
             inline=False,
         )
-    equipped_lines = [f"**{weapon_display(w)}**" for w in equipped]
-    embed.add_field(
-        name=strings.INVENTORY_EQUIPPED_TITLE,
-        value="\n".join(equipped_lines) or strings.INVENTORY_EMPTY,
-        inline=False,
-    )
     return embed
 
 
@@ -842,7 +850,7 @@ def inventory_weapons_embed(
     """Layer 2: every owned weapon with details (hand, category, equip state,
     mutation potential)."""
     embed = discord.Embed(
-        title=f"{strings.INVENTORY_TITLE} — {strings.INVENTORY_WEAPONS_TITLE}",
+        title=strings.EQUIP_MANAGE,
         color=color,
     )
     for w in weapons[:25]:
@@ -850,6 +858,8 @@ def inventory_weapons_embed(
         details = [f"{w.weapon.category.name} · {hand}"]
         if w.equipped_slot:
             details.append(strings.INVENTORY_EQUIPPED)
+        if w.duel_slot:
+            details.append(strings.LOADOUT_DUEL)
         if w.mutations:
             details.append(
                 strings.INVENTORY_POTENTIAL.format(pct=mutation_average(w.mutations))
@@ -976,43 +986,13 @@ def recipe_detail_embed(
     return embed
 
 
-def weapon_detail_embed(
-    pw: PlayerWeapon,
-    actives: list,  # WeaponActiveSkill with .active_skill, ordered by tier
-    passives: list,  # WeaponPassiveSkill with .passive_skill, ordered by tier
-    mastery_level: int,
-    color: discord.Colour,
-) -> discord.Embed:
-    """Layer 3: one weapon instance in full -- identity on top, skill fields
-    below with mutation-adjusted values and lock states from the player's
-    mastery of this weapon's category."""
+def weapon_skill_lines(
+    pw: PlayerWeapon, actives: list, passives: list, mastery_level: int
+) -> tuple[list[str], list[str]]:
+    """``(active, passive)`` skill texts of one instance: values after its
+    mutations, plus what mastery still locks."""
     category = pw.weapon.category
-    hand = strings.INVENTORY_MAIN if pw.weapon.main_weapon else strings.INVENTORY_SUB
-    quality = strings.WEAPON_QUALITY_DISPLAY.get(pw.quality.value, pw.quality.value)
-    desc_parts = [
-        f"{category.name} · {hand}",
-        f"{strings.WEAPON_QUALITY_TITLE}: {quality}",
-    ]
-    if pw.equipped_slot:
-        desc_parts.append(strings.INVENTORY_EQUIPPED)
     muts: dict[str, int] = pw.mutations or {}
-    if muts:
-        avg = round(sum(muts.values()) / len(muts))
-        desc_parts.append(strings.INVENTORY_POTENTIAL.format(pct=avg))
-    if pw.weapon.description:
-        desc_parts.append(pw.weapon.description)
-
-    embed = discord.Embed(
-        title=weapon_display(pw),
-        description="\n".join(desc_parts),
-        color=color,
-    )
-    if pw.reinforce:
-        embed.add_field(
-            name=strings.REINFORCE_STATS_TITLE,
-            value=reinforce_text(category.key, pw.reinforce),
-            inline=False,
-        )
 
     def lock_suffix(req: int) -> str:
         if mastery_level >= req:
@@ -1033,11 +1013,6 @@ def weapon_detail_embed(
         active_lines.append(
             f"**{skill.name}** ({tier})\n{text}{lock_suffix(mount.mastery_level_required)}"
         )
-    embed.add_field(
-        name=strings.SKILL_ACTIVE_SKILL,
-        value="\n\n".join(active_lines)[:1000] or strings.INVENTORY_EMPTY,
-        inline=False,
-    )
 
     passive_lines = []
     for mount in passives:
@@ -1052,6 +1027,57 @@ def weapon_detail_embed(
         passive_lines.append(
             f"**{skill.name}** ({tier})\n{text}{lock_suffix(mount.mastery_level_required)}"
         )
+    return active_lines, passive_lines
+
+
+def weapon_detail_embed(
+    pw: PlayerWeapon,
+    actives: list,  # WeaponActiveSkill with .active_skill, ordered by tier
+    passives: list,  # WeaponPassiveSkill with .passive_skill, ordered by tier
+    mastery_level: int,
+    color: discord.Colour,
+) -> discord.Embed:
+    """Layer 3: one weapon instance in full -- identity on top, skill fields
+    below with mutation-adjusted values and lock states from the player's
+    mastery of this weapon's category."""
+    category = pw.weapon.category
+    hand = strings.INVENTORY_MAIN if pw.weapon.main_weapon else strings.INVENTORY_SUB
+    quality = strings.WEAPON_QUALITY_DISPLAY.get(pw.quality.value, pw.quality.value)
+    desc_parts = [
+        f"{category.name} · {hand}",
+        f"{strings.WEAPON_QUALITY_TITLE}: {quality}",
+    ]
+    if pw.equipped_slot:
+        desc_parts.append(strings.INVENTORY_EQUIPPED)
+    if pw.duel_slot:
+        desc_parts.append(strings.LOADOUT_DUEL)
+    muts: dict[str, int] = pw.mutations or {}
+    if muts:
+        avg = round(sum(muts.values()) / len(muts))
+        desc_parts.append(strings.INVENTORY_POTENTIAL.format(pct=avg))
+    if pw.weapon.description:
+        desc_parts.append(pw.weapon.description)
+
+    embed = discord.Embed(
+        title=weapon_display(pw),
+        description="\n".join(desc_parts),
+        color=color,
+    )
+    if pw.reinforce:
+        embed.add_field(
+            name=strings.REINFORCE_STATS_TITLE,
+            value=reinforce_text(category.key, pw.reinforce),
+            inline=False,
+        )
+
+    active_lines, passive_lines = weapon_skill_lines(
+        pw, actives, passives, mastery_level
+    )
+    embed.add_field(
+        name=strings.SKILL_ACTIVE_SKILL,
+        value="\n\n".join(active_lines)[:1000] or strings.INVENTORY_EMPTY,
+        inline=False,
+    )
     embed.add_field(
         name=strings.SKILL_PASSIVE_SKILL,
         value="\n\n".join(passive_lines)[:1000] or strings.INVENTORY_EMPTY,
@@ -1095,28 +1121,122 @@ def material_effect_lines(material: Material) -> list[str]:
     return lines
 
 
-def inventory_consumables_embed(
-    stacks: list[PlayerMaterial], color: discord.Colour
-) -> discord.Embed:
-    """Layer 2: every consumable with its effect and description."""
-    embed = discord.Embed(
-        title=f"{strings.INVENTORY_TITLE} — {strings.INVENTORY_CONSUMABLE_DESC}",
+def item_embed(stack: PlayerMaterial, color: discord.Colour) -> discord.Embed:
+    """What one consumable does, shown under the bag once it's picked."""
+    lines = material_effect_lines(stack.material)
+    if stack.material.description:
+        lines.append(stack.material.description)
+    return discord.Embed(
+        title=strings.INVENTORY_CONSUMABLE_NAME.format(
+            material=stack.material.name, qty=stack.quantity
+        ),
+        description="\n".join(lines) or strings.INVENTORY_CONSUMABLE_DESC,
         color=color,
     )
-    for s in stacks[:25]:
-        details = material_effect_lines(s.material)
-        if s.material.description:
-            details.append(s.material.description)
-        embed.add_field(
-            name=strings.INVENTORY_CONSUMABLE_NAME.format(
-                material=s.material.name, qty=s.quantity
-            ),
-            value=" · ".join(details) or strings.INVENTORY_CONSUMABLE_DESC,
-            inline=False,
+
+
+# --- equipment (components v2: plain text blocks, no embeds) -------------------
+
+HAND_TEXT_LIMIT = 1700  # two hands + totals stay under Discord's 4000 a message
+
+
+def hand_text(
+    pw: PlayerWeapon | None, actives: list, passives: list, mastery_level: int
+) -> str:
+    """The skills of the weapon in one hand."""
+    if pw is None:
+        return strings.NOT_EQUIPPED_TITLE
+    active_lines, passive_lines = weapon_skill_lines(
+        pw, actives, passives, mastery_level
+    )
+    blocks = [f"**{weapon_display(pw)}**"]
+    for title, lines in (
+        (strings.SKILL_ACTIVE_SKILL, active_lines),
+        (strings.SKILL_PASSIVE_SKILL, passive_lines),
+    ):
+        if lines:
+            blocks.append(f"-# {title}\n" + "\n".join(lines))
+    return "\n".join(blocks)[:HAND_TEXT_LIMIT]
+
+
+def gear_stats_text(stats: dict[str, int]) -> str:
+    """Everything both weapons add, summed."""
+    line = " · ".join(
+        strings.EQUIP_STAT.format(name=strings.STAT_NAMES[k], value=v)
+        for k, v in stats.items()
+    )
+    return f"**{strings.EQUIP_STATS_TITLE}**\n{line or strings.INVENTORY_EMPTY}"
+
+
+# --- duels ---------------------------------------------------------------------
+
+
+def duel_result_embed(
+    result: DuelResult,
+    scores: tuple[tuple[int, int], tuple[int, int]] | None,  # (before, change)
+    color: discord.Colour,
+) -> discord.Embed:
+    """``scores`` is None for a spar."""
+    names = [f.name for f in result.fighters]
+    if result.winner is None:
+        title = strings.DUEL_DRAW_TITLE.format(a=names[0], b=names[1])
+    else:
+        title = strings.DUEL_WIN_TITLE.format(
+            winner=names[result.winner], loser=names[1 - result.winner]
         )
-    if not stacks:
-        embed.description = strings.INVENTORY_EMPTY
+    embed = discord.Embed(
+        title=title,
+        description=strings.DUEL_TIMED_OUT if result.timed_out else None,
+        color=color,
+    )
+    embed.set_author(
+        name=strings.DUEL_CONTEXT_NAME if scores else strings.SPAR_CONTEXT_NAME
+    )
+    for i, fighter in enumerate(result.fighters):
+        hp = max(0.0, fighter.hp_ratio) * 100
+        lines = [
+            strings.DUEL_FIGHTER.format(
+                form=result.forms[i],
+                hp=max(1, round(hp)) if hp else 0,  # alive never reads 0%
+                damage=fighter.damage_dealt,
+            )
+        ]
+        if scores:
+            before, change = scores[i]
+            lines.append(
+                strings.DUEL_SCORE_CHANGE.format(
+                    before=before, after=before + change, change=change
+                )
+            )
+        embed.add_field(name=fighter.name, value="\n".join(lines), inline=False)
     return embed
+
+
+def duel_ranking_embed(
+    rows: list[DuelRating],
+    titles: dict[int, int],  # player id -> last season's place
+    ends_at: datetime,
+    color: discord.Colour,
+) -> discord.Embed:
+    lines = []
+    for i, row in enumerate(rows[:DUEL_RANKING_SHOWN], start=1):
+        name = titled_name(row.player.username, titles.get(row.player_id))
+        lines.append(
+            strings.DUEL_RANKING_LINE.format(rank=i, name=name, score=row.rating)
+        )
+    season = strings.DUEL_SEASON.format(
+        date=f"<t:{int(ends_at.timestamp())}:D>", need=DUEL_TITLE_MIN_DUELS
+    )
+    return discord.Embed(
+        title=strings.DUEL_RANKING_TITLE,
+        description="\n".join(lines or [strings.DUEL_RANKING_EMPTY])
+        + f"\n\n-# {season}",
+        color=color,
+    )
+
+
+def titled_name(name: str, title: int | None) -> str:
+    return name if title is None else f"{strings.DUEL_TITLES[title]} {name}"
 
 
 # --- legion --------------------------------------------------------------------

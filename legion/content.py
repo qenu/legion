@@ -9,8 +9,8 @@ apply (rows are never hard-deleted; the /patch review shows removals).
 """
 
 PATCH: dict = {
-    "version": "0.5.0",
-    "notes": "Weekly legion boss: from legion Lv5, /expedition opens the Ancient Golem, one shared HP pool per legion per week. Two runs a day each; three or more runs earn the kill reward of magic shards.",
+    "version": "0.6.0",
+    "notes": "Player duels (ranked and sparring) with a second loadout and an equipment screen; no content changes. Includes the weekly legion boss from 0.5.0.",
     "materials": [
         {
             "key": "magic_shard",

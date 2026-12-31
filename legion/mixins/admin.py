@@ -257,7 +257,7 @@ class AdminMixin(LegionCogBase):
                 )
         elif weapon is not None:
             pw = await PlayerWeapon.filter(
-                player=player, weapon=weapon, equipped_slot__isnull=True
+                player=player, weapon=weapon, equipped_slot__isnull=True, duel_slot__isnull=True
             ).first()
             if pw is None:
                 await ctx.send("❌ No unequipped instance to remove (unequip first).")

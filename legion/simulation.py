@@ -10,9 +10,10 @@ Flow: builders -> run_simulation -> SimulationResult.to_results() ->
 SettlementService.settle().
 """
 
+import math
 import random
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from maki.cogs.legion.calculator import (
     reinforce_stats,
@@ -25,6 +26,14 @@ from maki.cogs.legion.calculator import (
 )
 from maki.cogs.legion.constants import (
     ATB_THRESHOLD,
+    DUEL_BALANCE_PASSES,
+    DUEL_FORM_RANGE,
+    DUEL_GAP_KEPT,
+    DUEL_HP_MULTIPLIER,
+    DUEL_PIERCE,
+    DUEL_REHEARSALS,
+    DUEL_ROUNDS,
+    DUEL_TICKS_PER_ROUND,
     BLEED_DURATION,
     ContentStatus,
     DAMAGE_RESIST_KEYS,
@@ -126,6 +135,7 @@ class Combatant:
 
     gauge: int = 0
     stun_rounds: int = 0  # missed turn-opportunities left (rounds, not ticks)
+    stun_guard: bool = False  # duels: no new stun until the next own action
     freeze_rounds: int = 0  # turns still under freeze (each has a chance to skip)
     # Absorbs ALL damage (hits and DoTs) before HP. Combat-only: granted by
     # SHIELD skills, never persisted. Re-casting REFRESHES (max), no stacking.
@@ -144,6 +154,10 @@ class Combatant:
     # effects ({target.max_health}, poison) read this ordinary-sized HP
     # instead, or they would melt the pool. 0 = not a boss, use max_hp.
     percent_hp: int = 0
+    # Duels only (see make_duelist): scales all damage this fighter deals, and
+    # the share of a hit the target's DEF can't stop.
+    damage_scale: float = 1.0
+    pierce: float = 0.0
 
     @property
     def formula_max_hp(self) -> int:
@@ -231,16 +245,34 @@ class SimulationResult:
 # --- builders (the only DB access) ------------------------------------------
 
 
-async def build_player_state(player: Player, legion_level: int = 0) -> PlayerState:
+async def loadout_weapon(
+    player: Player, slot: WeaponSlot, duel: bool = False
+) -> PlayerWeapon | None:
+    """The weapon in one hand. An empty duel hand uses the expedition one."""
+    weapons = PlayerWeapon.filter(player=player).prefetch_related("weapon__category")
+    if duel and (pw := await weapons.filter(duel_slot=slot).first()):
+        return pw
+    return await weapons.filter(equipped_slot=slot).first()
+
+
+async def build_player_state(
+    player: Player,
+    legion_level: int = 0,
+    timed_buffs: bool = True,
+    duel: bool = False,
+) -> PlayerState:
     """Snapshot a player into combat state: base stats + legion defensive
     perks (the player's OWN legion's level -- perks travel with them) +
     passive bonuses from unlocked passives on equipped weapons; actives in
-    priority order (main before sub, higher tier first)."""
+    priority order (main before sub, higher tier first).
+    ``timed_buffs=False`` leaves food and potions out; ``duel`` reads the duel
+    loadout and treats the player as being at full health."""
     mastery_levels = {
         m.category_id: m.level for m in await WeaponMastery.filter(player=player)
     }
 
     max_hp = player.max_health_points + get_hp_bonus(legion_level)
+    health = max_hp if duel else player.health_points
     atk, def_, speed = (
         PLAYER_BASE_ATK,
         PLAYER_BASE_DEF + get_def_bonus(legion_level),
@@ -258,14 +290,14 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
         "def": def_,
         "defense": def_,
         "speed": speed,
-        "hp": player.health_points,
+        "hp": health,
         "max_hp": max_hp,
         "taunt": taunt,
         "player": CombatantStats(
             attack=atk,
             defense=def_,
             speed=speed,
-            health=player.health_points,
+            health=health,
             max_health=max_hp,
             taunt=taunt,
         ),
@@ -274,9 +306,7 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
     equipped_cats: dict[str, int] = {}  # category key -> mastery level (deduped)
 
     for slot in (WeaponSlot.MAIN, WeaponSlot.SUB):
-        pw = await PlayerWeapon.get_or_none(
-            player=player, equipped_slot=slot
-        ).prefetch_related("weapon__category")
+        pw = await loadout_weapon(player, slot, duel)
         if pw is None:
             continue
         level = mastery_levels.get(pw.weapon.category_id, 0)
@@ -373,7 +403,7 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
     # Timed buffs still within their window: combat food (atk/def/speed/taunt)
     # and resistance potions.
     now_epoch = time.time()
-    for stype, buff in (player.stat_buffs or {}).items():
+    for stype, buff in (player.stat_buffs or {} if timed_buffs else {}).items():
         if not isinstance(buff, dict) or buff.get("until", 0) <= now_epoch:
             continue
         val = int(buff.get("value", 0))
@@ -407,6 +437,22 @@ async def build_player_state(player: Player, legion_level: int = 0) -> PlayerSta
 # Shared with repository.py (which cannot import this module -- circular via
 # settlement) so equip/dismantle can invalidate without the import.
 _STATE_CACHE_ATTR = SIM_STATE_CACHE_ATTR
+
+
+def gear_stats(state: PlayerState) -> dict[str, int]:
+    """What the weapons add on top of a bare player, by stat key. Meant for a
+    state built without legion level or timed buffs."""
+    totals = {
+        "atk": state.atk - PLAYER_BASE_ATK,
+        "def": state.def_ - PLAYER_BASE_DEF,
+        "hp": state.max_hp - state.player.max_health_points,
+        "speed": state.speed - PLAYER_BASE_SPEED,
+        "taunt": state.taunt - PLAYER_BASE_TAUNT,
+        "regen": state.regen_bonus,
+    }
+    for stat, label in RESIST_KEYS.items():
+        totals[stat.value] = state.resists.get(label, 0)
+    return {k: v for k, v in totals.items() if v}
 
 
 async def cached_player_state(player: Player, legion_level: int) -> PlayerState:
@@ -617,7 +663,9 @@ def _deal_damage(
     kind: str,
     detail: str = "",
 ) -> None:
-    dmg = max(1, raw - target.def_)
+    dmg = max(1, raw - target.def_, round(raw * attacker.pierce))
+    if attacker.damage_scale != 1.0:
+        dmg = max(1, round(dmg * attacker.damage_scale))
     _absorb(target, dmg)
     attacker.damage_dealt += dmg
     target.damage_taken += dmg
@@ -703,6 +751,17 @@ def _use_skill(
         # turn-opportunities. When the MOB stuns a player, its current action
         # is about to close this round (which would instantly eat one stack),
         # so it grants +1 to deliver the full duration.
+        if enemy.stun_guard:
+            events.append(
+                CombatEvent(
+                    tick=ctx.tick,
+                    round=ctx.round + 1,
+                    actor=enemy.name,
+                    kind="stun_resisted",
+                    detail=skill.name,
+                )
+            )
+            return
         rounds = value + (1 if isinstance(actor, MobState) else 0)
         enemy.stun_rounds = max(enemy.stun_rounds, rounds)
         events.append(
@@ -901,6 +960,8 @@ def _dot_hurt(
 ) -> None:
     """Apply one chunk of DoT damage, credit the source, and log it. The
     shield soaks DoTs too -- it absorbs ALL damage types before HP."""
+    if source.damage_scale != 1.0:
+        dmg = round(dmg * source.damage_scale)
     if dmg <= 0:
         return
     _absorb(combatant, dmg)
@@ -1096,3 +1157,119 @@ def run_simulation(
         mobs=mobs,
         events=events,
     )
+
+
+# --- duels -------------------------------------------------------------------
+
+
+@dataclass
+class DuelResult:
+    winner: int | None  # 0 = first fighter, 1 = second, None = draw
+    rounds: int
+    timed_out: bool  # decided on remaining HP%
+    fighters: tuple[PlayerState, PlayerState]
+    events: list[CombatEvent]
+    forms: tuple[int, int] = (100, 100)  # each one's damage roll, percent
+
+
+def make_duelist(state: PlayerState) -> PlayerState:
+    """Arena shape: full HP, multiplied. Percent effects keep reading normal HP,
+    and part of every hit gets past DEF."""
+    state.pierce = DUEL_PIERCE
+    state.percent_hp = state.max_hp
+    state.max_hp = state.current_hp = state.max_hp * DUEL_HP_MULTIPLIER
+    return state
+
+
+def _duel_edge(first: PlayerState, second: PlayerState, shrink: float) -> float:
+    """HP share ``second`` loses for each share ``first`` loses, averaged over
+    rehearsals on copies. Above 1 = ``first`` is ahead."""
+    lost = [0.02, 0.02]  # a flawless win is a big edge, not an infinite one
+    for seed in range(DUEL_REHEARSALS):
+        a = replace(first, damage_scale=1 / shrink, cooldowns={}, dots=[])
+        b = replace(second, damage_scale=shrink, cooldowns={}, dots=[])
+        # Swap sides every other time, so going first is never an edge.
+        run_duel(*((a, b) if seed % 2 else (b, a)), random.Random(seed // 2))
+        lost[0] += 1 - max(0.0, a.hp_ratio)
+        lost[1] += 1 - max(0.0, b.hp_ratio)
+    return lost[1] / lost[0]
+
+
+def fight_duel(
+    first: PlayerState, second: PlayerState, rng: random.Random | None = None
+) -> DuelResult:
+    """The real thing: shrink the gap between two duelists, roll each one's
+    form, fight. Consumes the states."""
+    rng = rng or random.Random()
+    shrink = 1.0
+    edge = _duel_edge(first, second, shrink)
+    goal = edge**DUEL_GAP_KEPT
+    for _ in range(DUEL_BALANCE_PASSES):
+        shrink *= math.sqrt(edge / goal)
+        edge = _duel_edge(first, second, shrink)
+    forms = (rng.randint(*DUEL_FORM_RANGE), rng.randint(*DUEL_FORM_RANGE))
+    first.damage_scale = forms[0] / 100 / shrink
+    second.damage_scale = forms[1] / 100 * shrink
+    result = run_duel(first, second, rng)
+    result.forms = forms
+    return result
+
+
+def run_duel(
+    first: PlayerState, second: PlayerState, rng: random.Random | None = None
+) -> DuelResult:
+    """1v1 between two built duelists. Pure, like run_simulation, but on a fixed
+    clock: every DUEL_TICKS_PER_ROUND ticks close a round and tick the DoTs.
+    Stuns cost the victim's own turns, and can't be renewed until they act."""
+    rng = rng or random.Random()
+    ctx = BattleContext()
+    events: list[CombatEvent] = []
+    pair = (first, second)
+    for fighter in pair:
+        for loaded in fighter.skills:
+            fighter.cooldowns.setdefault(loaded.skill.id, loaded.cooldown)
+
+    def loses_turn(actor: PlayerState) -> bool:
+        kind = None
+        if actor.stun_rounds > 0:
+            actor.stun_rounds -= 1
+            kind = "stunned"
+        elif actor.freeze_rounds > 0:
+            actor.freeze_rounds -= 1
+            if rng.random() < FREEZE_SKIP_CHANCE:
+                kind = "freeze_effect"
+        if kind is None:
+            return False
+        events.append(
+            CombatEvent(
+                tick=ctx.tick, round=ctx.round + 1, actor=actor.name, kind=kind
+            )
+        )
+        return True
+
+    while ctx.round < DUEL_ROUNDS and first.alive and second.alive:
+        ctx.tick += 1
+        for fighter in pair:
+            fighter.gauge += fighter.speed
+        order = sorted(pair, key=lambda f: (f.gauge, rng.random()), reverse=True)
+        for actor in order:
+            if actor.gauge < ATB_THRESHOLD or not (first.alive and second.alive):
+                continue
+            actor.gauge -= ATB_THRESHOLD
+            if loses_turn(actor):
+                continue
+            enemy = second if actor is first else first
+            actor.stun_guard = False
+            _player_act(actor, [enemy], [actor], ctx, events, rng)
+            if enemy.stun_rounds > 0:
+                enemy.stun_guard = True
+        if ctx.tick % DUEL_TICKS_PER_ROUND == 0 and first.alive and second.alive:
+            for fighter in pair:  # both tick, so a double knockout is a draw
+                if fighter.dots:
+                    _apply_dots(fighter, ctx, events, rng)
+            ctx.round += 1
+
+    timed_out = first.alive and second.alive
+    a, b = first.hp_ratio, second.hp_ratio
+    winner = None if a == b or not (first.alive or second.alive) else int(b > a)
+    return DuelResult(winner, max(1, ctx.round), timed_out, pair, events)
