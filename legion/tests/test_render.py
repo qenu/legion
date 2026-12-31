@@ -12,7 +12,7 @@ import discord
 
 from maki.cogs.legion import strings
 from maki.cogs.legion.constants import EffectType
-from maki.cogs.legion.render import _round_lines, combat_log_bytes, combat_log_text
+from maki.cogs.legion.render import _round_lines, combat_log_file, combat_log_text
 from maki.cogs.legion.simulation import (
     CombatEvent,
     LoadedSkill,
@@ -122,7 +122,7 @@ def test_duel_log():
     )
     text = combat_log_text(result, "甲 vs 乙")
     assert strings.COMBAT_LOG_FIGHTERS in text and "0% 陣亡" in text
-    assert combat_log_bytes(result, "甲 vs 乙").decode("utf-8-sig") == text
+    assert combat_log_file(result, "甲 vs 乙").fp.read().decode("utf-8-sig") == text
 
 
 def _result_view(pages):
@@ -133,36 +133,23 @@ def _result_view(pages):
         for i in range(3):
             embed.add_field(name=f"p{i}", value="```\nv\n```", inline=False)
         embeds.append(embed)
-    return ResultView(embeds, b"log", {1: "mine"})
+    return ResultView(embeds, {1: "mine"})
 
 
-def _walk(components):
-    for c in components:
-        yield c
-        yield from _walk(c.get("components", []))
-
-
-def test_result_view_puts_the_log_last():
+def test_result_view_pages():
     async def check():
         single = _result_view(1).to_components()
         assert [c["type"] for c in single] == [17]  # container, no buttons
-        file = single[0]["components"][-1]
-        assert file["file"]["url"] == f"attachment://{strings.COMBAT_LOG_FILENAME}"
 
         view = _result_view(2)
-        assert [f.filename for f in view.files()] == [strings.COMBAT_LOG_FILENAME]
+        assert len(view.to_components()) == 2
         press = SimpleNamespace(response=SimpleNamespace(edit_message=AsyncMock()))
         await view._turn(press, 1)
-        kwargs = press.response.edit_message.call_args.kwargs
-        assert view.page == 1 and len(kwargs["attachments"]) == 1
+        assert view.page == 1 and press.response.edit_message.await_count == 1
         assert "t1" in view.to_components()[0]["components"][0]["content"]
 
         view.message = SimpleNamespace(edit=AsyncMock())
         await view.on_timeout()
         assert len(view.to_components()) == 1  # buttons gone, result stays
-
-        view.drop_log()
-        assert view.files() == []
-        assert not [c for c in _walk(view.to_components()) if c["type"] == 13]
 
     asyncio.run(check())

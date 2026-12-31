@@ -6,7 +6,6 @@ service methods and re-render via render.py. No game logic lives here.
 
 from __future__ import annotations
 
-import io
 from typing import TYPE_CHECKING
 
 import discord
@@ -386,35 +385,22 @@ class SparView(discord.ui.View):
 
 
 class ResultView(discord.ui.LayoutView):
-    """A fight's result (components v2, so the battle log file can sit BELOW
-    it). Drawn from the result embeds, one per page. Public and open to
-    EVERYONE (shared page state); with several pages it gets page buttons and a
-    my-result button that answers each presser EPHEMERALLY with their own line.
-
-    A File can be sent once, so every send and edit takes a new ``file()``."""
+    """A fight's result (components v2), drawn from the result embeds, one per
+    page. Public and open to EVERYONE (shared page state); with several pages it
+    gets page buttons and a my-result button that answers each presser
+    EPHEMERALLY with their own line. The battle log follows as its own message:
+    v2 shows a file without the text preview, and an embed sits below its file."""
 
     def __init__(
         self,
         embeds: list[discord.Embed],
-        log: bytes,
         personal: dict[int, str] | None = None,
     ):
         super().__init__(timeout=600)
         self.embeds = embeds
-        self.log: bytes | None = log
         self.personal = personal or {}
         self.page = 0
         self.message: discord.Message | None = None
-        self._draw()
-
-    def files(self) -> list[discord.File]:
-        if self.log is None:
-            return []
-        return [discord.File(io.BytesIO(self.log), filename=COMBAT_LOG_FILENAME)]
-
-    def drop_log(self) -> None:
-        """Not allowed to attach files here: the result goes out alone."""
-        self.log = None
         self._draw()
 
     def _draw(self, buttons: bool = True) -> None:
@@ -433,9 +419,6 @@ class ResultView(discord.ui.LayoutView):
         if embed.footer.text:
             foot = "\n".join(f"-# {line}" for line in embed.footer.text.split("\n"))
             box.add_item(discord.ui.TextDisplay(foot))
-        if self.log is not None:
-            box.add_item(discord.ui.Separator())
-            box.add_item(discord.ui.File(f"attachment://{COMBAT_LOG_FILENAME}"))
         self.add_item(box)
         if buttons and len(self.embeds) > 1:
             self.add_item(self._buttons())
@@ -455,9 +438,7 @@ class ResultView(discord.ui.LayoutView):
         self.page = (self.page + step) % len(self.embeds)
         self._draw()
         await interaction.response.edit_message(
-            view=self,
-            attachments=self.files(),
-            allowed_mentions=discord.AllowedMentions.none(),
+            view=self, allowed_mentions=discord.AllowedMentions.none()
         )
 
     async def _my_result(self, interaction: discord.Interaction) -> None:
@@ -472,9 +453,7 @@ class ResultView(discord.ui.LayoutView):
         self._draw(buttons=False)
         try:
             await self.message.edit(
-                view=self,
-                attachments=self.files(),
-                allowed_mentions=discord.AllowedMentions.none(),
+                view=self, allowed_mentions=discord.AllowedMentions.none()
             )
         except discord.HTTPException:
             pass

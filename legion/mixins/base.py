@@ -27,7 +27,7 @@ from maki.cogs.legion.simulation import (
     effective_max_hp_and_regen,
 )
 from maki.cogs.legion.utils import clean_legion_name, clean_player_name, patch_phase
-from maki.cogs.legion.views import OnboardView, ResultView
+from maki.cogs.legion.views import OnboardView
 
 if TYPE_CHECKING:
     import asyncio
@@ -112,20 +112,13 @@ class LegionCogBase:
             await interaction.response.edit_message(**kwargs)
 
     @staticmethod
-    async def _post_result(call, view: ResultView, edit: bool = False, **kwargs):
-        """Send (or edit into) a fight's result with its battle log. Without
-        the permission to attach files, the result still goes out alone."""
-        # v2 text pings where embeds never did: player names must not.
-        kwargs["allowed_mentions"] = discord.AllowedMentions.none()
-        key = "attachments" if edit else "files"
+    async def _post_log(send, file: discord.File, **kwargs) -> None:
+        """The battle log, silently, right under its result. The result is
+        already out, so a refusal (no permission to attach files) only logs."""
         try:
-            return await call(view=view, **{key: view.files()}, **kwargs)
-        except discord.Forbidden:
-            if view.log is None:
-                raise
-            log.warning("Battle log not attached: missing permission")
-            view.drop_log()
-            return await call(view=view, **{key: []}, **kwargs)
+            await send(file=file, silent=True, **kwargs)
+        except discord.HTTPException as exc:
+            log.warning("Battle log post failed: {}", exc)
 
     @staticmethod
     async def _defer(interaction: discord.Interaction, ephemeral: bool = False) -> None:

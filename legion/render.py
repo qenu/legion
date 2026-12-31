@@ -1,6 +1,7 @@
 """Embed builders for the legion cog. Pure presentation: take models /
 dataclasses, return discord.Embed. No DB access, no state."""
 
+import io
 from datetime import datetime
 
 import discord
@@ -472,10 +473,13 @@ def combat_log_text(result: SimulationResult | DuelResult, title: str) -> str:
     return "\n".join(out)
 
 
-def combat_log_bytes(result: SimulationResult | DuelResult, title: str) -> bytes:
-    """The log as file content. The BOM tells clients it's UTF-8, or some show
-    the Chinese as garbage."""
-    return combat_log_text(result, title).encode("utf-8-sig")
+def combat_log_file(
+    result: SimulationResult | DuelResult, title: str
+) -> discord.File:
+    """The log as a file, good for one send. The BOM tells clients it's UTF-8,
+    or some show the Chinese as garbage."""
+    data = combat_log_text(result, title).encode("utf-8-sig")
+    return discord.File(io.BytesIO(data), filename=strings.COMBAT_LOG_FILENAME)
 
 
 def _signed_delta(value: int) -> str:
