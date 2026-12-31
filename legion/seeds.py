@@ -228,6 +228,11 @@ def validate_patch(patch: dict | None = None) -> list[str]:
     for g in p.get("grounds", []):
         if not g.get("pool"):
             errors.append(f"grounds '{g.get('key')}': empty encounter pool")
+        boss_hp = g.get("boss_hp", 0)
+        if not isinstance(boss_hp, int) or boss_hp < 0:
+            errors.append(f"grounds '{g.get('key')}': bad boss_hp {boss_hp!r}")
+        elif boss_hp and any(len(e.get("mobs", [0])) != 1 for e in g.get("pool", [])):
+            errors.append(f"grounds '{g.get('key')}': a boss fights alone, not in a pack")
         for entry in g.get("pool", []):
             # One of two shapes: {"mob": key} or {"mobs": [key, ...]} (a PACK
             # -- duplicates fine, up to MAX_ENCOUNTER_MOBS).
@@ -557,6 +562,7 @@ async def _load_sections(p: dict) -> int:
                 "name": g["name"],
                 "danger": g.get("danger", 1),
                 "min_legion_level": g.get("min_legion_level", 1),
+                "boss_hp": g.get("boss_hp", 0),
                 "description": g.get("description"),
                 "status": _status_of(g),
             },

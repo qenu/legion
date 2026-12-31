@@ -26,6 +26,7 @@ from maki.cogs.legion.calculator import (
     upgrade_ready,
     zero_sum_pts,
 )
+from maki.cogs.legion.utils import week_start
 from maki.cogs.legion.constants import (
     REINFORCE_MAX,
     REINFORCE_SHARD_KEY,
@@ -48,8 +49,10 @@ from maki.cogs.legion.constants import (
     PatchStatus,
     WeaponQuality,
     WeaponSlot,
+    BOSS_ATTEMPTS_PER_DAY,
 )
 from maki.cogs.legion.model.model import (
+    BossClaim,
     DungeonInstance,
     DungeonParticipant,
     GamePatch,
@@ -57,6 +60,7 @@ from maki.cogs.legion.model.model import (
     GroundEncounter,
     HuntingGround,
     Legion,
+    LegionBoss,
     LegionStockpile,
     LegionUpgradeCost,
     LifeSkillMastery,
@@ -800,7 +804,9 @@ class DungeonRepo:
 
     async def unlocked_grounds(self, legion_level: int) -> list[HuntingGround]:
         return await HuntingGround.filter(
-            min_legion_level__lte=legion_level, status=ContentStatus.ENABLED
+            min_legion_level__lte=legion_level,
+            status=ContentStatus.ENABLED,
+            boss_hp=0,  # boss grounds have their own button
         )
 
     async def ground_pool(
@@ -877,6 +883,7 @@ class DungeonRepo:
         mobs: list[Mob],
         expires_at: datetime,
         random_ground: bool = False,
+        boss: LegionBoss | None = None,
     ) -> DungeonInstance | None:
         """Create an ACTIVE instance for the PACK, or return None if one
         already exists. The mob FK anchors the pack's first mob (legacy)."""
@@ -895,6 +902,7 @@ class DungeonRepo:
                 mob_ids=[m.id for m in mobs],
                 expires_at=expires_at,
                 random_ground=random_ground,
+                boss=boss,
             )
 
     async def expire(self, instance: DungeonInstance) -> None:
@@ -942,6 +950,99 @@ class DungeonRepo:
             status=DungeonStatus.VOIDED,
             ended_at=datetime.now().astimezone(),
         )
+
+
+class BossRepo:
+    """The weekly legion boss. Attempts and damage are not stored twice: they
+    are read back from the settled runs (DungeonInstance.boss)."""
+
+    # Fought to the end. Voided or expired lobbies cost nobody an attempt.
+    _FOUGHT = (DungeonStatus.CLEARED, DungeonStatus.FAILED)
+
+    async def ground_for(self, legion_level: int) -> HuntingGround | None:
+        """The toughest boss ground this legion has unlocked, or None."""
+        return (
+            await HuntingGround.filter(
+                boss_hp__gt=0,
+                min_legion_level__lte=legion_level,
+                status=ContentStatus.ENABLED,
+            )
+            .order_by("-min_legion_level", "-id")
+            .first()
+        )
+
+    async def current(
+        self, legion: Legion, ground: HuntingGround, mobs: list[Mob], members: int
+    ) -> LegionBoss:
+        """This week's boss, arriving now if nobody has looked yet. ``mobs``
+        and ``members`` only matter for a new arrival."""
+        pool = ground.boss_hp * max(1, members)
+        boss, _ = await LegionBoss.get_or_create(
+            legion=legion,
+            week=week_start(datetime.now(timezone.utc)),
+            defaults={"ground": ground, "mob": mobs[0], "max_hp": pool, "hp": pool},
+        )
+        return await LegionBoss.get(id=boss.id).prefetch_related("ground", "mob")
+
+    async def attempts_left(self, player: Player) -> int:
+        """Runs the player still has today (UTC), across every legion."""
+        midnight = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        used = await DungeonParticipant.filter(
+            player=player,
+            instance__boss_id__isnull=False,
+            instance__status__in=self._FOUGHT,
+            instance__created_at__gte=midnight,
+        ).count()
+        return max(0, BOSS_ATTEMPTS_PER_DAY - used)
+
+    async def runs_by(self, boss: LegionBoss, player: Player) -> int:
+        return await DungeonParticipant.filter(
+            player=player, instance__boss_id=boss.id, instance__status__in=self._FOUGHT
+        ).count()
+
+    async def ranking(self, boss: LegionBoss) -> list[tuple[str, int]]:
+        """``(player name, total damage)``, highest first."""
+        totals: dict[int, int] = {}
+        names: dict[int, str] = {}
+        for run in await DungeonParticipant.filter(
+            instance__boss_id=boss.id, instance__status__in=self._FOUGHT
+        ).prefetch_related("player"):
+            totals[run.player_id] = totals.get(run.player_id, 0) + run.damage_dealt
+            names[run.player_id] = run.player.username
+        return [
+            (names[pid], dmg)
+            for pid, dmg in sorted(totals.items(), key=lambda x: x[1], reverse=True)
+        ]
+
+    async def hit(self, boss_id: int, damage: int) -> tuple[LegionBoss, bool]:
+        """Take ``damage`` off the pool. ``(boss, did this blow kill it)``."""
+        async with in_transaction():
+            boss = await LegionBoss.select_for_update().get(id=boss_id)
+            if boss.hp <= 0:
+                return boss, False
+            boss.hp = max(0, boss.hp - max(0, damage))
+            killed = boss.hp == 0
+            if killed:
+                boss.killed_at = datetime.now(timezone.utc)
+            await boss.save(update_fields=["hp", "killed_at"])
+            return boss, killed
+
+    async def claim(
+        self,
+        boss: LegionBoss,
+        player: Player,
+        material: Material,
+        qty: int,
+        inventory: InventoryRepo,
+    ) -> bool:
+        """Record the claim and pay it, together. False if already claimed."""
+        async with in_transaction():
+            _, created = await BossClaim.get_or_create(boss=boss, player=player)
+            if created:
+                await inventory.add_material(player, material, qty)
+            return created
 
 
 class SystemRepo:

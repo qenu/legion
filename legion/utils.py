@@ -1,7 +1,7 @@
 """Small shared helpers for the legion cog."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from maki.cogs.legion.constants import PATCH_ETA_MINUTES, PATCH_FREEZE_MINUTES
 from maki.cogs.legion.strings import DEFAULT_LEGION_NAME, DEFAULT_PLAYER_NAME
@@ -28,6 +28,11 @@ def clean_player_name(raw: str) -> str:
 
 def clean_legion_name(raw: str) -> str:
     return clean_name(raw, LEGION_NAME_MAX, DEFAULT_LEGION_NAME)
+
+
+def week_start(now: datetime) -> date:
+    """The Monday of ``now``'s week (pass UTC)."""
+    return now.date() - timedelta(days=now.weekday())
 
 
 # --- patch timeline ----------------------------------------------------------

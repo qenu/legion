@@ -12,6 +12,7 @@ from loguru import logger as log
 
 from maki.cogs.legion import render, strings
 from maki.cogs.legion.constants import (
+    BOSS_MAX_TICKS,
     CAPTCHA_BLACKLIST_AT_SECONDS,
     CAPTCHA_BUTTONS,
     CAPTCHA_INTERVAL_TOLERANCE,
@@ -22,16 +23,22 @@ from maki.cogs.legion.constants import (
     CAPTCHA_RUNS_RESET_GAP,
     CAPTCHA_STREAK_TRIGGER,
     LOBBY_SECONDS,
+    SIM_MAX_TICKS,
 )
 from maki.cogs.legion.mixins.base import LegionCogBase
 from maki.cogs.legion.model.model import (
     DungeonInstance,
     DungeonParticipant,
+    HuntingGround,
+    Legion,
+    LegionBoss,
+    Mob,
     Player,
 )
 from maki.cogs.legion.simulation import (
     build_mob_state,
     build_player_state,
+    make_boss,
     run_simulation,
 )
 from maki.cogs.legion.views import (
@@ -244,7 +251,12 @@ class ExpeditionMixin(LegionCogBase):
                 )
             return
         embed = render.ground_list_embed(grounds, self.bot.color)
-        view = GroundSelectView(self, interaction.user.id, grounds)
+        view = GroundSelectView(
+            self,
+            interaction.user.id,
+            grounds,
+            has_boss=await self.bosses.ground_for(legion.level) is not None,
+        )
         if edit:
             await self._edit_tracked(interaction, content=None, embed=embed, view=view)
         else:
@@ -302,6 +314,21 @@ class ExpeditionMixin(LegionCogBase):
                 interaction, content=strings.HUNTING_MOB_GONE, embed=None, view=None
             )
             return
+        await self._open_lobby(
+            interaction, player, legion, ground, mobs, is_random=is_random
+        )
+
+    async def _open_lobby(
+        self,
+        interaction: discord.Interaction,
+        player: Player,
+        legion: Legion,
+        ground: HuntingGround,
+        mobs: list[Mob],
+        is_random: bool = False,
+        boss: LegionBoss | None = None,
+    ) -> None:
+        """Post the join message in the legion channel and start its timer."""
         # Resolve the channel BEFORE spawning: an ACTIVE run without a lobby
         # timer would keep the legion "busy" until the next restart.
         channel = (
@@ -319,7 +346,7 @@ class ExpeditionMixin(LegionCogBase):
             return
         expires_at = datetime.now().astimezone() + timedelta(seconds=LOBBY_SECONDS)
         instance = await self.dungeons.spawn(
-            legion, ground, mobs, expires_at, random_ground=is_random
+            legion, ground, mobs, expires_at, random_ground=is_random, boss=boss
         )
         if instance is None:
             await self._edit_tracked(
@@ -332,7 +359,13 @@ class ExpeditionMixin(LegionCogBase):
         await self.dungeons.join(instance, player)  # starter auto-joins
 
         embed = render.lobby_embed(
-            ground, mobs, is_random, [player.username], expires_at, self.bot.color
+            ground,
+            mobs,
+            is_random,
+            [player.username],
+            expires_at,
+            self.bot.color,
+            boss=boss is not None,
         )
         lobby_view = LobbyView(self, instance.id)
         try:
@@ -386,6 +419,10 @@ class ExpeditionMixin(LegionCogBase):
                 strings.HUNTING_EXPEDITION_BUSY.format(ground=active.ground.name),
             )
             return
+        if instance.boss_id is not None and not await self.ensure_boss_attempt(
+            interaction, player, instance.legion_id
+        ):
+            return
         await self.dungeons.join(instance, player)
         names = [
             dp.player.username
@@ -400,6 +437,7 @@ class ExpeditionMixin(LegionCogBase):
             names,
             instance.expires_at,
             self.bot.color,
+            boss=instance.boss_id is not None,
         )
         await self._edit_tracked(interaction, embed=embed)
 
@@ -408,7 +446,7 @@ class ExpeditionMixin(LegionCogBase):
     ) -> None:
         await asyncio.sleep(LOBBY_SECONDS)
         instance = await DungeonInstance.get_or_none(id=instance_id).prefetch_related(
-            "ground", "mob", "legion"
+            "ground", "mob", "legion", "boss"
         )
         if instance is None or instance.status != "active":
             return
@@ -439,11 +477,22 @@ class ExpeditionMixin(LegionCogBase):
         mob_states = [
             await build_mob_state(m, instance.ground.danger, len(party)) for m in mobs
         ]
-        result = run_simulation(party, mob_states)
+        boss_hp = 0
+        if instance.boss is not None:
+            boss_hp = instance.boss.hp
+            make_boss(mob_states[0], boss_hp, instance.boss.max_hp)
+        result = run_simulation(
+            party,
+            mob_states,
+            max_ticks=BOSS_MAX_TICKS if instance.boss else SIM_MAX_TICKS,
+        )
 
         # Settle FIRST: rewards are committed before a single story message.
         report = await self.settlement.settle(
-            instance, result.to_results(), won=result.won
+            instance,
+            result.to_results(),
+            won=result.won,
+            boss_damage=boss_hp - max(0, mob_states[0].current_hp),
         )
 
         # Flip the lobby's countdown line to "preparation over", then post the
@@ -458,6 +507,7 @@ class ExpeditionMixin(LegionCogBase):
                 instance.expires_at,
                 self.bot.color,
                 started=True,
+                boss=instance.boss is not None,
             ),
             view=None,
         )
@@ -473,3 +523,5 @@ class ExpeditionMixin(LegionCogBase):
             # my-result button + the log button.
             pager = SettlementPaginator(embeds, personal, log_embeds=log_embeds)
             pager.message = await message.reply(embed=embeds[0], view=pager)
+        if report.boss_killed:
+            await self.announce_boss_kill(message.channel, instance.legion, report.boss)

@@ -9,8 +9,8 @@ apply (rows are never hard-deleted; the /patch review shows removals).
 """
 
 PATCH: dict = {
-    "version": "0.4.0",
-    "notes": "Legion Lv6: the Desolate Graveyard and its undead, and the bone longbow. Dark stone golems are more common and drop their core more often. Reinforcement: main-hand weapons go up to +10 with magic shards from expeditions and gathering. Weapon tree: later weapons are forged from earlier ones and inherit part of their quality; burning_blade and sleeve_arrow toned down, spider_fang_blade improved. Life skill rework: new ingredients, dishes and potions, site yields unlocked by gather mastery, batch crafting, one combat food at a time.",
+    "version": "0.5.0",
+    "notes": "Weekly legion boss: from legion Lv5, /expedition opens the Ancient Golem, one shared HP pool per legion per week. Two runs a day each; three or more runs earn the kill reward of magic shards.",
     "materials": [
         {
             "key": "magic_shard",
@@ -1714,14 +1714,16 @@ PATCH: dict = {
                 {"material": "rough_stone", "weight": 3, "min": 2, "max": 4},
             ],
         },
+        # The weekly legion boss. Its hp only feeds percent effects; the pool it
+        # is fought for comes from the ground's boss_hp.
         {
             "key": "ancient_golem",
             "name": "古代魔像",
             "tier": 5,
-            "rounds_limit": 9,
+            "rounds_limit": 50,
             "hp": 600,
-            "atk": 70,
-            "def": 30,
+            "atk": 32,
+            "def": 14,
             "speed": 4,
             "skills": [
                 {"skill": "quake", "cooldown": 3, "hp_threshold": 0.7},
@@ -1995,6 +1997,20 @@ PATCH: dict = {
                 {"mobs": ["skeleton", "skeleton", "bone_hound"], "weight": 2},
                 {"mob": "grave_keeper", "weight": 1},
                 {"mobs": ["grave_keeper", "skeleton"], "weight": 1},
+            ],
+        },
+        # boss_hp above 0 makes this a legion boss ground: hidden from the list
+        # and from random runs, reached through the boss button. The pool holds
+        # boss_hp per active member; one pool entry is rolled each week.
+        {
+            "key": "golem_altar",
+            "name": "古代祭壇",
+            "danger": 5,
+            "min_legion_level": 5,
+            "boss_hp": 12000,
+            "description": "遺跡最深處的祭壇，沉睡的守護者每週都會甦醒一次。",
+            "pool": [
+                {"mob": "ancient_golem", "weight": 1},
             ],
         },
     ],

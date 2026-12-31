@@ -119,6 +119,7 @@ class GroundSelectView(_AuthorOnly):
         author_id: int,
         grounds: list[HuntingGround],
         selected: HuntingGround | None = None,
+        has_boss: bool = False,  # layer 1 only: this legion unlocked a boss
     ):
         super().__init__(author_id=author_id)
         self.cog = cog
@@ -155,6 +156,13 @@ class GroundSelectView(_AuthorOnly):
 
         launch.callback = on_launch
         self.add_item(launch)
+
+        if selected is None and has_boss:
+            boss = discord.ui.Button(
+                label=BOSS_BUTTON, style=discord.ButtonStyle.danger, emoji=SKULL_EMOJI
+            )
+            boss.callback = self.cog.show_boss
+            self.add_item(boss)
 
         if selected is not None:
             back = discord.ui.Button(
@@ -204,6 +212,74 @@ class UseItemView(_AuthorOnly):
 
         select.callback = on_pick
         self.add_item(select)
+
+
+class BossView(_AuthorOnly):
+    """The boss page: start a run, claim a kill, or go back to the grounds."""
+
+    def __init__(
+        self,
+        cog: "LegionCog",
+        author_id: int,
+        boss_id: int,
+        can_start: bool,
+        can_claim: bool,
+    ):
+        super().__init__(author_id=author_id)
+        self.cog = cog
+        self.boss_id = boss_id
+        self.start.disabled = not can_start
+        if can_claim:
+            self.remove_item(self.start)
+        else:
+            self.remove_item(self.claim)
+
+    @discord.ui.button(
+        label=BOSS_START, style=discord.ButtonStyle.success, emoji=BATTLE_EMOJI
+    )
+    async def start(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.start_boss(interaction)
+
+    @discord.ui.button(label=BOSS_CLAIM_BUTTON, style=discord.ButtonStyle.success)
+    async def claim(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.claim_boss(interaction, self.boss_id)
+
+    @discord.ui.button(label=RETURN_TITLE, style=discord.ButtonStyle.secondary)
+    async def back(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await self.cog.show_ground_list(interaction, edit=True)
+
+
+class BossClaimButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"legion:boss_claim:(?P<boss_id>[0-9]+)",
+):
+    """領取獎勵 under a kill post. The boss id lives in the custom_id, so the
+    button keeps working after a restart (the cog registers this class)."""
+
+    def __init__(self, boss_id: int):
+        super().__init__(
+            discord.ui.Button(
+                label=BOSS_CLAIM_BUTTON,
+                style=discord.ButtonStyle.success,
+                custom_id=f"legion:boss_claim:{boss_id}",
+            )
+        )
+        self.boss_id = boss_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["boss_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = interaction.client.get_cog("LegionCog")
+        if cog is not None:
+            await cog.claim_boss(interaction, self.boss_id, public=True)
 
 
 class LobbyView(discord.ui.View):
@@ -782,7 +858,7 @@ class InventoryCategoryView(_AuthorOnly):
         kind: str,
         weapons: list[PlayerWeapon] | None = None,
         consumables: list | None = None,
-        placeholder: str | None = None,
+        used_id: int | None = None,
     ):
         super().__init__(author_id=author_id)
         self.cog = cog
@@ -810,12 +886,16 @@ class InventoryCategoryView(_AuthorOnly):
                     value=f"m:{s.material_id}",
                     emoji="🧪",
                     description=INVENTORY_CONSUMABLE_DESC,
+                    # Just used and still in stock: stays picked, so the next
+                    # one is a single press.
+                    default=s.material_id == used_id,
                 )
                 for s in (consumables or [])[:25]
             ]
+            self.selected = next((o.value for o in options if o.default), None)
         if options:
             select = discord.ui.Select(
-                placeholder=placeholder or INVENTORY_CHOOSE, options=options
+                placeholder=INVENTORY_CHOOSE, options=options
             )
 
             async def callback(interaction: discord.Interaction) -> None:
@@ -826,19 +906,14 @@ class InventoryCategoryView(_AuthorOnly):
                         interaction, self.player, int(self.selected[2:])
                     )
                     return
-                chosen = next(o for o in select.options if o.value == select.values[0])
-                prefix = (
-                    f"{chosen.emoji} "
-                    if chosen.emoji and not str(chosen.emoji).startswith("<")
-                    else ""
-                )
-                select.placeholder = f"{prefix}{chosen.label}"[:150]
+                for option in select.options:
+                    option.default = option.value == self.selected
                 self.use.disabled = False
                 await interaction.response.edit_message(view=self)
 
             select.callback = callback
             self.add_item(select)
-        self.use.disabled = True
+        self.use.disabled = self.selected is None
         self.dismantle.disabled = True
         if kind == KIND_WEAPONS:
             # use/dismantle live on the weapon DETAIL layer now

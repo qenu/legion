@@ -330,6 +330,9 @@ class HuntingGround(Model):
 
     danger = fields.IntField(default=1)  # scales mob stats
     min_legion_level = fields.IntField(default=1)
+    # Above 0 = a legion boss's ground: pool HP per active member. Hidden from
+    # the ground list and random expeditions.
+    boss_hp = fields.IntField(default=0, db_default=0)
 
     class Meta:  # type: ignore
         table = "hunting_grounds"
@@ -373,6 +376,44 @@ class GroundEncounter(Model):
         return f"GroundEncounter(Ground: {self.ground.name}, Mobs: {self.mob_ids}, Weight: {self.weight})"
 
 
+class LegionBoss(Model):
+    """One legion's boss for one UTC week.
+
+    Created the first time someone opens the boss page that week; ``hp`` is
+    the pool every run chips at."""
+
+    id = fields.IntField(pk=True)
+    legion = fields.ForeignKeyField("legion.Legion", related_name="bosses")
+    ground = fields.ForeignKeyField("legion.HuntingGround", related_name="bosses")
+    mob = fields.ForeignKeyField("legion.Mob", related_name="bosses")
+    week = fields.DateField()  # the Monday (UTC) it arrived
+    max_hp = fields.IntField()
+    hp = fields.IntField()
+    killed_at = fields.DatetimeField(null=True)
+
+    class Meta:  # type: ignore
+        table = "legion_bosses"
+        unique_together = ("legion", "week")
+
+    def __str__(self) -> str:
+        return f"LegionBoss({self.id}, Week: {self.week}, HP: {self.hp}/{self.max_hp})"
+
+
+class BossClaim(Model):
+    """A kill reward already handed out: at most one per player per boss."""
+
+    boss = fields.ForeignKeyField("legion.LegionBoss", related_name="claims")
+    player = fields.ForeignKeyField("legion.Player", related_name="boss_claims")
+    claimed_at = fields.DatetimeField(auto_now_add=True)
+
+    class Meta:  # type: ignore
+        table = "boss_claims"
+        unique_together = ("boss", "player")
+
+    def __str__(self) -> str:
+        return f"BossClaim(Boss: {self.boss_id}, Player: {self.player_id})"
+
+
 class DungeonInstance(Model):
     """A single expedition run spawned by a legion member.
 
@@ -393,6 +434,10 @@ class DungeonInstance(Model):
     # Player pressed Random instead of picking the ground: explorer's bonus
     # at settlement (+1 mastery to all, richer drop rolls) on a win.
     random_ground = fields.BooleanField(default=False)
+    # Set when this run is an attempt on the legion boss.
+    boss = fields.ForeignKeyField(
+        "legion.LegionBoss", related_name="runs", null=True
+    )
 
     status = fields.CharEnumField(DungeonStatus, default=DungeonStatus.ACTIVE)
 

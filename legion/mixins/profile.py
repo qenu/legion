@@ -168,8 +168,8 @@ class ProfileMixin(LegionCogBase):
         used_id: int | None = None,
     ) -> None:
         """Layer 2: one category's detailed embed + item select. ``used_id`` (a
-        just-consumed material still in stock) becomes the select placeholder,
-        so a player can chain-heal off the same item without re-hunting it."""
+        just-consumed material still in stock) stays selected, so a player can
+        chain-heal with one press per potion."""
         if kind == KIND_WEAPONS:
             weapons = await PlayerWeapon.filter(player=player).prefetch_related(
                 "weapon__category"
@@ -189,17 +189,13 @@ class ProfileMixin(LegionCogBase):
                 ],
             ).prefetch_related("material")
             embed = render.inventory_consumables_embed(consumables, self.bot.color)
-            placeholder = next(
-                (s.material.name for s in consumables if s.material_id == used_id),
-                None,
-            )
             view = InventoryCategoryView(
                 self,
                 interaction.user.id,
                 player,
                 kind,
                 consumables=consumables,
-                placeholder=placeholder,
+                used_id=used_id,
             )
         await self._edit_tracked(interaction, content=note, embed=embed, view=view)
 
@@ -398,13 +394,16 @@ class ProfileMixin(LegionCogBase):
                 return
             await self.show_inventory_category(interaction, player, KIND_WEAPONS)
         else:
+            # The view's copy may predate a fight or a loadout change.
+            await player.refresh_from_db()
+            invalidate_player_state(player)
             material, note = await self._use_consumable(player, int(raw_id))
             await self.show_inventory_category(
                 interaction,
                 player,
                 KIND_CONSUMABLES,
                 note=note,
-                used_id=material.id if material is not None else None,
+                used_id=int(raw_id),
             )
 
     async def press_dismantle(
@@ -621,6 +620,16 @@ class ProfileMixin(LegionCogBase):
             return material, note
 
         # healing potion / consumable: instant, revive-capable
+        if recipient.health_points > 0:
+            await self.players.apply_regen(
+                recipient, own_level, eff_max, bonus_regen=regen_bonus
+            )
+            if recipient.health_points >= eff_max:
+                if on_other:
+                    return None, strings.USE_ITEM_TARGET_FULL.format(
+                        target=recipient.username
+                    )
+                return None, strings.HP_FULL
         if not await self.inventory.consume(player, {material.id: 1}):
             return None, strings.INVENTORY_QTY_NOT_ENOUGH
         was_dead = recipient.health_points <= 0

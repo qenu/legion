@@ -8,6 +8,7 @@ commands defined here are collected exactly as if they lived on LegionCog.
 
 from maki.cogs.legion.mixins.admin import AdminMixin
 from maki.cogs.legion.mixins.base import FREEZE_FLAG_KEY, LegionCogBase
+from maki.cogs.legion.mixins.boss import BossMixin
 from maki.cogs.legion.mixins.craft import CraftMixin
 from maki.cogs.legion.mixins.expedition import ExpeditionMixin, _CaptchaState
 from maki.cogs.legion.mixins.gather import GatherMixin
@@ -16,6 +17,7 @@ from maki.cogs.legion.mixins.profile import ProfileMixin
 
 __all__ = (
     "AdminMixin",
+    "BossMixin",
     "CraftMixin",
     "ExpeditionMixin",
     "FREEZE_FLAG_KEY",

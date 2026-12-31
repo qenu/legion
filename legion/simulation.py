@@ -140,6 +140,21 @@ class Combatant:
     damage_taken: int = 0
     healing_done: int = 0
 
+    # Legion bosses: max_hp/current_hp are the week's shared POOL. Percent
+    # effects ({target.max_health}, poison) read this ordinary-sized HP
+    # instead, or they would melt the pool. 0 = not a boss, use max_hp.
+    percent_hp: int = 0
+
+    @property
+    def formula_max_hp(self) -> int:
+        return self.percent_hp or self.max_hp
+
+    @property
+    def formula_hp(self) -> int:
+        if not self.percent_hp:
+            return self.current_hp
+        return round(self.percent_hp * self.hp_ratio)
+
     @property
     def alive(self) -> bool:
         return self.current_hp > 0
@@ -478,6 +493,14 @@ async def build_mob_state(mob: Mob, danger: int, player_count: int) -> MobState:
     return state
 
 
+def make_boss(state: MobState, pool_hp: int, pool_max: int) -> MobState:
+    """Turn a built mob into the legion boss: its body HP keeps serving
+    percent effects while the shared weekly pool takes the damage."""
+    state.percent_hp = state.max_hp
+    state.max_hp, state.current_hp = pool_max, pool_hp
+    return state
+
+
 def _apply_mob_passive(state: MobState, passive: MobPassive) -> None:
     bonus = passive.skill
     value = eval_formula(bonus.stat_bonus_value, _stats_of(state))
@@ -503,8 +526,8 @@ def _combatant_stats(c: Combatant) -> CombatantStats:
         attack=c.atk,
         defense=c.def_,
         speed=c.speed,
-        health=c.current_hp,
-        max_health=c.max_hp,
+        health=c.formula_hp,
+        max_health=c.formula_max_hp,
         taunt=c.taunt,
         shield=c.shield,
     )
@@ -520,8 +543,8 @@ def _stats_of(c: Combatant, target: Combatant | None = None) -> dict:
         "def": c.def_,
         "defense": c.def_,
         "speed": c.speed,
-        "hp": c.current_hp,
-        "max_hp": c.max_hp,
+        "hp": c.formula_hp,
+        "max_hp": c.formula_max_hp,
         "taunt": c.taunt,
         "player": _combatant_stats(c),
     }
@@ -919,7 +942,7 @@ def _apply_dots(
         if combatant.alive:
             bonus = 0
             if dot.pct_max_hp:  # poison: +% max HP
-                bonus = max(1, int(combatant.max_hp * dot.pct_max_hp))
+                bonus = max(1, int(combatant.formula_max_hp * dot.pct_max_hp))
             elif dot.double_chance and rng.random() < dot.double_chance:
                 bonus = dot.dmg_per_round  # burn: doubled -> +base
             _dot_hurt(
@@ -946,7 +969,10 @@ def _apply_dots(
 
 
 def run_simulation(
-    party: list[PlayerState], mobs: list[MobState], rng: random.Random | None = None
+    party: list[PlayerState],
+    mobs: list[MobState],
+    rng: random.Random | None = None,
+    max_ticks: int = SIM_MAX_TICKS,
 ) -> SimulationResult:
     """Run the fight to completion. Pure: no DB, no awaits, no wall clock.
 
@@ -979,7 +1005,7 @@ def run_simulation(
     def over() -> bool:
         return leader() is None or not any(p.alive for p in party) or rounded_out()
 
-    while ctx.tick < SIM_MAX_TICKS and not over():
+    while ctx.tick < max_ticks and not over():
         ctx.tick += 1
 
         ready: list[Combatant] = []

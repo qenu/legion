@@ -8,6 +8,8 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from tortoise.transactions import in_transaction
+
 from maki.cogs.legion.calculator import (
     MasteryGrant,
     roll_drops,
@@ -32,6 +34,7 @@ from maki.cogs.legion.constants import (
 )
 from maki.cogs.legion.model.model import (
     DungeonInstance,
+    LegionBoss,
     Material,
     Mob,
     MobDrop,
@@ -39,6 +42,7 @@ from maki.cogs.legion.model.model import (
     PlayerWeapon,
 )
 from maki.cogs.legion.model.repository import (
+    BossRepo,
     DungeonRepo,
     LegionRepo,
     InventoryRepo,
@@ -78,6 +82,9 @@ class SettlementReport:
     status: DungeonStatus
     players: list[PlayerSettlement]
     legion_exp: int = 0
+    boss: LegionBoss | None = None  # set on boss runs, pool already hit
+    boss_damage: int = 0
+    boss_killed: bool = False
     upgrade_ready: bool = False  # banked exp now covers the next level
 
 
@@ -121,11 +128,13 @@ class SettlementService:
         masteries: MasteryRepo,
         inventory: InventoryRepo,
         legions: LegionRepo,
+        bosses: BossRepo,
     ) -> None:
         self.dungeons = dungeons
         self.masteries = masteries
         self.inventory = inventory
         self.legions = legions
+        self.bosses = bosses
 
     async def settle(
         self,
@@ -133,12 +142,19 @@ class SettlementService:
         results: list[ParticipantResult],
         won: bool,
         rng: random.Random | None = None,
+        boss_damage: int = 0,
     ) -> SettlementReport:
+        """``boss_damage`` is what a boss run took off the weekly pool. Boss
+        runs pay mastery only and leave every player's HP as it was; the kill
+        reward is claimed separately."""
         # A loss here always means the party FOUGHT and fell short (deaths or
         # the mob outlived its rounds limit); empty lobbies never reach settle
         # (DungeonRepo.expire handles those).
         status = DungeonStatus.CLEARED if won else DungeonStatus.FAILED
         report = SettlementReport(status=status, players=[])
+
+        is_boss = instance.boss_id is not None
+        loot = won and not is_boss
 
         pts_by_player, top_damage, top_tank = mastery_awards(results, won)
         if won and instance.random_ground:
@@ -157,14 +173,14 @@ class SettlementService:
                 mob_id__in=set(mob_ids),
                 material__status=ContentStatus.ENABLED,  # disabled mats never drop
             ).prefetch_related("material")
-            if won
+            if loot
             else []
         )
         drops_by_mob: dict[int, list[MobDrop]] = {}
         for d in drops:
             drops_by_mob.setdefault(d.mob_id, []).append(d)
         materials = {d.material_id: d.material for d in drops}
-        shard = await self.inventory.shard() if won else None
+        shard = await self.inventory.shard() if loot else None
         danger = (await instance.ground).danger if shard and instance.ground_id else 1
 
         for result in results:
@@ -202,7 +218,7 @@ class SettlementService:
                     player, main.weapon.category, pts
                 )
 
-            if won and not outsider and drops:
+            if loot and not outsider and drops:
                 rolled: dict[int, int] = {}
                 for mid in mob_ids:  # one table roll PER pack member
                     for material_id, qty in roll_drops(
@@ -219,7 +235,7 @@ class SettlementService:
                 await self.inventory.add_material(player, shard, qty)
                 line.drops.append((shard, qty))
 
-            if result.final_hp is not None:
+            if result.final_hp is not None and not is_boss:
                 # Effective max IS the real max now; the snapshot max is the
                 # slice-back anchor for future combat-only HP boosts.
                 cap = result.max_hp or player.max_health_points
@@ -243,20 +259,27 @@ class SettlementService:
 
             report.players.append(line)
 
-        await self.dungeons.settle(
-            instance,
-            status,
-            {
-                r.player.id: {
-                    "damage_dealt": r.damage_dealt,
-                    "damage_taken": r.damage_taken,
-                    "died": r.died,
-                }
-                for r in results
-            },
-        )
+        # Together: an attempt is only spent if its damage counted.
+        async with in_transaction():
+            if is_boss:
+                report.boss_damage = boss_damage
+                report.boss, report.boss_killed = await self.bosses.hit(
+                    instance.boss_id, boss_damage
+                )
+            await self.dungeons.settle(
+                instance,
+                status,
+                {
+                    r.player.id: {
+                        "damage_dealt": r.damage_dealt,
+                        "damage_taken": r.damage_taken,
+                        "died": r.died,
+                    }
+                    for r in results
+                },
+            )
 
-        if won:
+        if loot:
             legion = await instance.legion
             # Legion exp sums the whole pack's tiers (duplicates count).
             tiers = {

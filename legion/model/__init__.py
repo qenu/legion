@@ -1,5 +1,6 @@
 from maki.cogs.legion.model.model import (
     ActiveSkill,
+    BossClaim,
     DungeonInstance,
     DungeonParticipant,
     GamePatch,
@@ -8,6 +9,7 @@ from maki.cogs.legion.model.model import (
     GroundMob,
     HuntingGround,
     Legion,
+    LegionBoss,
     LegionStockpile,
     LegionUpgradeCost,
     LifeSkillMastery,
@@ -33,6 +35,7 @@ from maki.cogs.legion.model.model import (
 )
 from maki.cogs.legion.model.repository import (
     ActivityRepo,
+    BossRepo,
     DungeonRepo,
     InventoryRepo,
     LegionRepo,
@@ -45,6 +48,8 @@ from maki.cogs.legion.model.repository import (
 __all__ = [
     "ActiveSkill",
     "ActivityRepo",
+    "BossClaim",
+    "BossRepo",
     "DungeonInstance",
     "DungeonParticipant",
     "DungeonRepo",
@@ -55,6 +60,7 @@ __all__ = [
     "HuntingGround",
     "InventoryRepo",
     "Legion",
+    "LegionBoss",
     "LegionRepo",
     "LegionStockpile",
     "LegionUpgradeCost",

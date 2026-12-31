@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from maki.core import Maki
     from maki.cogs.legion.model.repository import (
         ActivityRepo,
+        BossRepo,
         DungeonRepo,
         InventoryRepo,
         LegionRepo,
@@ -58,6 +59,7 @@ class LegionCogBase:
         inventory: "InventoryRepo"
         masteries: "MasteryRepo"
         activities: "ActivityRepo"
+        bosses: "BossRepo"
         dungeons: "DungeonRepo"
         settlement: "SettlementService"
         patches: "PatchRepo"

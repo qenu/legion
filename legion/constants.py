@@ -97,6 +97,7 @@ ATB_THRESHOLD = 100  # gauge needed to act; gauge += speed per tick
 # simulation.cached_player_state); repository.py pops it on equip/dismantle.
 SIM_STATE_CACHE_ATTR = "_sim_state_cache"
 SIM_MAX_TICKS = 600  # hard stop: unresolved fight counts as a loss
+BOSS_MAX_TICKS = 3000  # boss fights: 50 rounds of a slow boss needs ~1000
 BLEED_DURATION = 3  # bleed deals effect_value once per ROUND, this many rounds
 # Status DoTs: each also deals its base effect_value per round (the "_tick"),
 # plus a special "_effect" bonus on top.
@@ -169,6 +170,15 @@ MUTATION_LEGION_SHIFT_CAP = 40
 # all gain (old average - 100) / DIVISOR, never negative, up to MAX.
 FORGE_CARRY_DIVISOR = 4
 FORGE_CARRY_MAX = 10
+
+# Legion boss: one per legion per UTC week (Monday to Monday), fought in short
+# runs that share one HP pool. The pool is the boss ground's `boss_hp` times the
+# members active when the week's boss is first looked at.
+BOSS_ATTEMPTS_PER_DAY = 2  # per player, UTC day
+BOSS_CLAIM_ATTEMPTS = 3  # runs against THIS boss needed to claim the reward
+BOSS_CLAIM_HOURS = 24
+BOSS_REWARD_SHARDS = 500
+BOSS_TOP_SHOWN = 5  # damage ranking lines on the boss page and kill post
 
 ADMIN_MATERIAL_MAX = 100_000  # per `admin give` / `admin remove` of a material
 

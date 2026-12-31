@@ -5,6 +5,7 @@ rules live below (calculator/settlement/simulation); each domain's Discord
 orchestration lives in its mixin (maki/cogs/legion/mixins/):
 
   * ExpeditionMixin  -- /expedition, captcha, lobby timers, the fight pipeline
+  * BossMixin        -- the weekly legion boss and its claim button
   * LegionPanelMixin -- /legion home, upgrade, donate, members, settings
   * ProfileMixin     -- /profile, inventory, mastery, item use (incl. on others)
   * GatherMixin      -- /gatherer AFK sessions
@@ -26,6 +27,7 @@ from maki.core import Maki
 from maki.cogs.legion import strings
 from maki.cogs.legion.mixins import (
     AdminMixin,
+    BossMixin,
     CraftMixin,
     ExpeditionMixin,
     FREEZE_FLAG_KEY,
@@ -37,6 +39,7 @@ from maki.cogs.legion.mixins import (
 from maki.cogs.legion.model.model import GamePatch
 from maki.cogs.legion.model.repository import (
     ActivityRepo,
+    BossRepo,
     DungeonRepo,
     InventoryRepo,
     LegionRepo,
@@ -46,10 +49,12 @@ from maki.cogs.legion.model.repository import (
     SystemRepo,
 )
 from maki.cogs.legion.settlement import SettlementService
+from maki.cogs.legion.views import BossClaimButton
 
 
 class LegionCog(
     ExpeditionMixin,
+    BossMixin,
     LegionPanelMixin,
     ProfileMixin,
     GatherMixin,
@@ -65,8 +70,9 @@ class LegionCog(
         self.masteries = MasteryRepo()
         self.activities = ActivityRepo()
         self.dungeons = DungeonRepo()
+        self.bosses = BossRepo()
         self.settlement = SettlementService(
-            self.dungeons, self.masteries, self.inventory, self.legions
+            self.dungeons, self.masteries, self.inventory, self.legions, self.bosses
         )
         self.patches = PatchRepo()
         self.system = SystemRepo()
@@ -99,6 +105,7 @@ class LegionCog(
     async def cog_load(self) -> None:
         self.bot.tree.add_command(self._use_item_menu)
         self.bot.tree.add_command(self._showoff_profile_menu)
+        self.bot.add_dynamic_items(BossClaimButton)  # old kill posts keep working
         voided = await self.dungeons.void_all_active()
         if voided:
             log.info("Voided {} orphaned expedition lobbies on boot.", voided)
@@ -110,6 +117,7 @@ class LegionCog(
             self._start_patch_timer(self._pending_patch)
 
     async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(BossClaimButton)
         self.bot.tree.remove_command(
             self._use_item_menu.name, type=discord.AppCommandType.user
         )

@@ -17,6 +17,7 @@ def test_every_recipe_input_is_obtainable():
     spawned = {
         key
         for g in PATCH["grounds"]
+        if not g.get("boss_hp")  # boss runs drop nothing
         for e in g["pool"]
         for key in ([e["mob"]] if "mob" in e else e["mobs"])
     }

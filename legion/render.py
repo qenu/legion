@@ -18,6 +18,9 @@ from maki.cogs.legion.calculator import (
 )
 from maki.cogs.legion.constants import (
     FORGE_CARRY_MAX,
+    BOSS_ATTEMPTS_PER_DAY,
+    BOSS_CLAIM_ATTEMPTS,
+    BOSS_TOP_SHOWN,
     REINFORCE_MAX,
     REINFORCE_STEPS,
     FULL_HEAL_VALUE,
@@ -40,6 +43,7 @@ from maki.cogs.legion.model.model import (
     GatherSite,
     HuntingGround,
     Legion,
+    LegionBoss,
     LifeSkillMastery,
     Material,
     Mob,
@@ -167,6 +171,7 @@ def lobby_embed(
     expires_at: datetime,
     color: discord.Colour,
     started: bool = False,
+    boss: bool = False,
 ) -> discord.Embed:
     where = (
         ground.name if not random_ground else f"{ground.name} ({strings.RANDOM_PREFIX})"
@@ -185,9 +190,9 @@ def lobby_embed(
     desc = templates[hash(where) % len(templates)].format(
         ground=ground.name, mob=lead.name, tier=lead.tier
     )
-    rounds_limit = strings.HUNTING_EXPEDITION_ROUNDSLIMIT.format(
-        rounds=max(m.rounds_limit for m in mobs)
-    )
+    rounds_limit = (
+        strings.BOSS_ROUNDS if boss else strings.HUNTING_EXPEDITION_ROUNDSLIMIT
+    ).format(rounds=max(m.rounds_limit for m in mobs))
     # At expiry the countdown line flips to the preparation-over notice.
     time_left = (
         strings.HUNTING_PREPARATION_OVER
@@ -458,7 +463,12 @@ def settlement_embeds(
     embed) plus ``{discord_id: personal_text}`` for the ephemeral my-result
     button."""
     pack_name = "、".join(m.name for m in result.mobs)  # dupes and all
-    if result.won:
+    if report.boss is not None and not result.won:
+        # Almost no run finishes the boss: report progress, not a defeat.
+        title = strings.BOSS_RUN_TITLE.format(
+            mob=pack_name, damage=report.boss_damage, rounds=result.rounds + 1
+        )
+    elif result.won:
         title = strings.SETTLE_WON.format(mob=pack_name, rounds=result.rounds + 1)
     elif result.rounded_out:
         title = strings.SETTLE_END.format(mob=pack_name, rounds=result.rounds + 1)
@@ -508,6 +518,75 @@ def settlement_embed(
 ) -> discord.Embed:
     """Back-compat single-embed view (first page)."""
     return settlement_embeds(report, result, color)[0][0]
+
+
+def _boss_ranking(ranking: list[tuple[str, int]]) -> str:
+    return (
+        "\n".join(
+            strings.BOSS_RANK_LINE.format(rank=i, name=name, damage=damage)
+            for i, (name, damage) in enumerate(ranking[:BOSS_TOP_SHOWN], start=1)
+        )
+        or strings.BOSS_RANK_EMPTY
+    )
+
+
+def boss_embed(
+    boss: LegionBoss,
+    attempts_left: int,
+    runs: int,
+    ranking: list[tuple[str, int]],
+    next_at: datetime,
+    color: discord.Colour,
+) -> discord.Embed:
+    """The boss page: the shared pool, the viewer's attempts, the ranking."""
+    ts = int(next_at.timestamp())
+    lines = [boss.ground.description or ""]
+    lines.append((strings.BOSS_DEAD if boss.hp <= 0 else strings.BOSS_LEAVES).format(ts=ts))
+    embed = discord.Embed(
+        title=boss.mob.name, description="\n".join(filter(None, lines)), color=color
+    )
+    embed.set_author(name=strings.BOSS_AUTHOR)
+    embed.add_field(
+        name=strings.BOSS_HP_TITLE,
+        value=strings.BOSS_HP_LINE.format(
+            bar=progress_bar(boss.hp / max(1, boss.max_hp) * 100),
+            hp=boss.hp,
+            max_hp=boss.max_hp,
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name=strings.BOSS_ATTEMPTS_TITLE,
+        value=strings.BOSS_ATTEMPTS.format(
+            left=attempts_left,
+            per_day=BOSS_ATTEMPTS_PER_DAY,
+            runs=runs,
+            need=BOSS_CLAIM_ATTEMPTS,
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name=strings.BOSS_RANK_TITLE, value=_boss_ranking(ranking), inline=False
+    )
+    embed.set_footer(text=strings.BOSS_FOOTER)
+    return embed
+
+
+def boss_kill_embed(
+    mob_name: str,
+    legion_name: str,
+    ranking: list[tuple[str, int]],
+    claim_until: datetime,
+) -> discord.Embed:
+    embed = discord.Embed(
+        title=strings.BOSS_KILL_TITLE.format(mob=mob_name),
+        description=strings.BOSS_KILL_DESC.format(
+            legion=legion_name, ts=int(claim_until.timestamp())
+        ),
+        color=discord.Colour.gold(),
+    )
+    embed.add_field(name=strings.BOSS_RANK_TITLE, value=_boss_ranking(ranking))
+    return embed
 
 
 def expired_embed(color: discord.Colour) -> discord.Embed:
